@@ -3,6 +3,7 @@
 
   var LS_STATE = 'albumclean_state_v1';
   var LS_HINT = 'albumclean_hint_v1';
+  var LS_THEME = 'albumclean_theme_v1';
   var LARGE = 50 * 1024 * 1024;
 
   var S = {
@@ -35,7 +36,8 @@
     toastTimer: null,
     hintShown: false,
     stackEls: [],
-    previewSpring: null
+    previewSpring: null,
+    theme: 'system'
   };
 
   var THRESH = 100;
@@ -1905,6 +1907,8 @@ function cardThumbUrl(a) {
   }
 
   function onSettingsClick(e) {
+    var themeBtn = e.target.closest('[data-theme-set]');
+    if (themeBtn) { setTheme(themeBtn.getAttribute('data-theme-set')); return; }
     var op = e.target.closest('[data-st-open]');
     if (op) {
       var w = op.getAttribute('data-st-open');
@@ -1923,6 +1927,10 @@ function cardThumbUrl(a) {
     var st = stats();
     var permText = S.perm === 'full' ? '已允许访问全部照片和视频'
       : (S.perm === 'partial' ? '仅允许访问部分照片' : '未授权');
+    var curTheme = S.theme || 'system';
+    function themeBtn(v, label) {
+      return '<button class="seg-btn' + (curTheme === v ? ' active' : '') + '" data-theme-set="' + v + '">' + label + '</button>';
+    }
     var html = '';
     html += '<div class="sec"><div class="sec-title">相册权限</div><div class="card-box">';
     html += '<div class="row">' +
@@ -1935,6 +1943,15 @@ function cardThumbUrl(a) {
       '<div class="row-main"><b>系统应用设置</b><small>管理相册与通知权限</small></div>' +
       icon('chevron', 'row-chevron') +
       '</button>';
+    html += '</div></div>';
+    html += '<div class="sec"><div class="sec-title">外观</div><div class="card-box">';
+    html += '<div class="row">' +
+      '<span class="row-ico tone-indigo">' + icon('sparkles') + '</span>' +
+      '<div class="row-main"><b>主题</b><small>跟随系统，或固定浅色 / 深色</small></div>' +
+      '</div>';
+    html += '<div class="segmented theme-seg" role="group" aria-label="主题">' +
+      themeBtn('system', '跟随系统') + themeBtn('light', '浅色') + themeBtn('dark', '深色') +
+      '</div>';
     html += '</div></div>';
     html += '<div class="sec"><div class="sec-title">工具</div><div class="card-box">';
     html += '<button class="row row-btn" data-st-open="similar">' +
@@ -2855,16 +2872,40 @@ function cardThumbUrl(a) {
     $('trashGrid').addEventListener('contextmenu', function (e) { e.preventDefault(); });
   }
 
+  function loadTheme() {
+    try {
+      var t = localStorage.getItem(LS_THEME);
+      if (t === 'light' || t === 'dark' || t === 'system') S.theme = t;
+    } catch (e) {}
+  }
+  function resolvedDark() {
+    if (S.theme === 'dark') return true;
+    if (S.theme === 'light') return false;
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { return false; }
+  }
   function applySystemBars() {
-    var dark = false;
-    try { dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) {}
+    var t = S.theme || 'system';
+    try {
+      var root = document.documentElement;
+      if (t === 'system') { if (root.hasAttribute('data-theme')) root.removeAttribute('data-theme'); }
+      else if (root.getAttribute('data-theme') !== t) root.setAttribute('data-theme', t);
+    } catch (e) {}
+    var dark = resolvedDark();
     try { if (window.bridge && window.bridge.setSystemBars) window.bridge.setSystemBars(dark ? 'dark' : 'light'); } catch (e) {}
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) { try { meta.setAttribute('content', dark ? '#0B1729' : '#CBE5FF'); } catch (e) {} }
   }
+  function setTheme(mode) {
+    S.theme = (mode === 'light' || mode === 'dark') ? mode : 'system';
+    try { localStorage.setItem(LS_THEME, S.theme); } catch (e) {}
+    applySystemBars();
+    haptic(6);
+    if (S.screen === 'settings') renderSettings();
+  }
   window.onSystemTheme = applySystemBars;
 
   function init() {
+    loadTheme();
     applySystemBars();
     try {
       var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
