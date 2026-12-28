@@ -19,6 +19,7 @@
 ## 下载与安装
 
 - 在 [Releases](https://github.com/woodennelly-pixel/album-cleaner/releases/latest) 下载最新 APK。
+- 直接下载 v1.2：[album-cleaner-v1.2.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v1.2/album-cleaner-v1.2.apk)
 - 用文件管理器打开 APK，允许「安装未知应用」后安装；覆盖安装旧版会保留整理进度。
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现部分授权选项，选全部允许）。
 - 整理进度只保存在本机 App 内；卸载 App 不会恢复已移入回收站或已删除的文件。
