@@ -888,12 +888,12 @@ function cardThumbUrl(a) {
     var btns;
     if (S.state.trash[a.id]) {
       btns = '<button class="btn" data-pv="restore">' + icon('restore') + '<span>恢复</span></button>' +
-        '<button class="btn" data-pv="open">' + icon('open') + '<span>系统查看</span></button>';
+        '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     } else {
       btns = '<button class="btn keep" data-pv="keep">' + icon('heart') + '<span>保留</span></button>' +
         '<button class="btn danger" data-pv="trash">' + icon('trash') + '<span>丢弃</span></button>' +
         '<button class="btn" data-pv="album">' + icon('folder') + '<span>归档…</span></button>' +
-        '<button class="btn" data-pv="open">' + icon('open') + '<span>系统查看</span></button>';
+        '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     }
     $('pvActions').innerHTML = btns;
     var prev = $('pvPrev'), next = $('pvNext');
@@ -2893,7 +2893,7 @@ function cardThumbUrl(a) {
     var dark = resolvedDark();
     try { if (window.bridge && window.bridge.setSystemBars) window.bridge.setSystemBars(dark ? 'dark' : 'light'); } catch (e) {}
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) { try { meta.setAttribute('content', dark ? '#0B1729' : '#CBE5FF'); } catch (e) {} }
+    if (meta) { try { meta.setAttribute('content', dark ? '#0D1219' : '#EEF5FF'); } catch (e) {} }
   }
   function setTheme(mode) {
     S.theme = (mode === 'light' || mode === 'dark') ? mode : 'system';

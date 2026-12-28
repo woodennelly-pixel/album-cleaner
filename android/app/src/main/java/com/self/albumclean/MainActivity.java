@@ -173,11 +173,11 @@ public class MainActivity extends Activity {
     private void applySystemBars() {
         boolean dark = isNightMode();
         Window w = getWindow();
-        int status = dark ? 0xFF0B1729 : 0xFFCBE5FF;
-        int nav = dark ? 0xFF0B1420 : 0xFFFFFFFF;
+        int status = dark ? 0xFF0D1219 : 0xFFEEF5FF;
+        int nav = dark ? 0xFF0F141B : 0xFFFFFFFF;
         try { w.setStatusBarColor(status); } catch (Throwable ignored) {}
         try { w.setNavigationBarColor(nav); } catch (Throwable ignored) {}
-        if (webView != null) webView.setBackgroundColor(dark ? 0xFF0B1420 : 0xFFF6FAFF);
+        if (webView != null) webView.setBackgroundColor(dark ? 0xFF0D1219 : 0xFFF7FAFE);
         try {
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {

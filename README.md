@@ -13,14 +13,14 @@
 - **大图预览**：左右滑动或点箭头切换；视频可在应用内全屏播放；可保留、丢弃、归档到相册或交给系统应用打开。
 - **旧时光**：回忆盲盒随机翻开旧照片；那年今日列出往年今天拍的照片。两者都支持和主页一致的上下滑去留。
 - **深浅色**：底部「更多 → 外观 → 主题」可选跟随系统 / 浅色 / 深色，选择会记住；状态栏和导航栏同步切换。
-- **细节**：宋体界面、天空蓝渐变、毛玻璃底部导航与面板；适配系统「减少动态效果 / 降低透明度 / 增强对比度」。
+- **外观**：宋体界面、极淡雾蓝渐变背景、纯白卡片与墨色主按钮，图标统一为单色线性；底部导航与面板使用毛玻璃材质；适配系统「减少动态效果 / 降低透明度 / 增强对比度」。
 
 全部处理都在本机完成：不联网、无账号、无广告。
 
 ## 下载与安装
 
 - 在 [Releases](https://github.com/woodennelly-pixel/album-cleaner/releases/latest) 下载最新 APK。
-- 直接下载 v1.3：[album-cleaner-v1.3.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v1.3/album-cleaner-v1.3.apk)
+- 直接下载 v1.4：[album-cleaner-v1.4.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v1.4/album-cleaner-v1.4.apk)
 - 用文件管理器打开 APK，允许「安装未知应用」后安装；覆盖安装旧版会保留整理进度。
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现部分授权选项，选全部允许）。
 - 整理进度只保存在本机 App 内；卸载 App 不会恢复已移入回收站或已删除的文件。
