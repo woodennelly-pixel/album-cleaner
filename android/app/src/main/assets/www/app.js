@@ -6,6 +6,7 @@
   var LS_THEME = 'albumclean_theme_v1';
   var LS_SYSTRASH_HELP = 'albumclean_systrash_help_v1';
   var LARGE = 50 * 1024 * 1024;
+  var autoUpdateTimer = 0;
 
   var S = {
     perm: 'none',
@@ -2458,6 +2459,7 @@ function cardThumbUrl(a) {
     checkForUpdate(true);
   }
   function checkForUpdate(manual) {
+    if (manual && autoUpdateTimer) { clearTimeout(autoUpdateTimer); autoUpdateTimer = 0; }
     var u = S.update;
     if (u.checking || u.downloading) return;
     if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') {
@@ -2584,6 +2586,7 @@ function cardThumbUrl(a) {
     }
   };
   function maybeAutoCheckUpdate() {
+    autoUpdateTimer = 0;
     try {
       if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') return;
       if (S.update.checking || S.update.downloading) return;
@@ -3463,6 +3466,29 @@ function cardThumbUrl(a) {
   }
   function invalidatePurgeConfirm() {
     if (S.confirmKind === 'purge' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
+      closeConfirm();
+      toast('页面或权限状态已变化，请重新确认');
+    }
+  }
+  function trashConfirmSnapshot() {
+    var t = trashInfo();
+    var items = t.items.slice().sort(function (x, y) { return x.id - y.id; });
+    var ids = [], parts = [];
+    for (var i = 0; i < items.length; i++) {
+      var a = items[i];
+      ids.push(a.id);
+      parts.push([a.id, String(a.t || ''), String(a.n || ''), String(a.p || ''), String(a.m || ''), Math.round(+(a.s || 0)), +(a.d || 0)]);
+    }
+    return { ids: ids, sig: JSON.stringify(parts), perm: S.perm };
+  }
+  function trashConfirmStillValid(snap) {
+    if (!snap || S.busy) return false;
+    if (S.perm === 'none' || S.perm !== snap.perm) return false;
+    var cur = trashConfirmSnapshot();
+    return cur.perm === snap.perm && cur.ids.length === snap.ids.length && cur.sig === snap.sig;
+  }
+  function invalidateTrashConfirm() {
+    if (S.confirmKind === 'trash' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
       closeConfirm();
       toast('页面或权限状态已变化，请重新确认');
     }
@@ -4648,6 +4674,7 @@ function cardThumbUrl(a) {
       return false;
     }
     S.history.push({ id: id, action: action, scope: normalizeFilter(S.filter), random: !!S.randomMode, ts: Date.now() });
+    invalidateTrashConfirm();
     markHintSuccess();
     return true;
   }
@@ -4702,6 +4729,7 @@ function cardThumbUrl(a) {
         return;
       }
       S.history.pop();
+      invalidateTrashConfirm();
       var f = h.scope ? normalizeFilter(h.scope) : normalizeFilter(S.filter);
       S.filter = f;
       S.randomMode = !!h.random;
@@ -6532,6 +6560,7 @@ function cardThumbUrl(a) {
       toast('保存失败，请重试');
       return;
     }
+    invalidateTrashConfirm();
     recomputeDeck();
     renderDeck();
     if (S.screen === 'trash') renderTrash();
@@ -6543,18 +6572,21 @@ function cardThumbUrl(a) {
     if (S.busy) return;
     var t = trashInfo();
     if (!t.n) return;
-    var ids = [];
-    for (var i = 0; i < t.items.length; i++) ids.push(t.items[i].id);
+    var snap = trashConfirmSnapshot();
     confirmBox('移入系统回收站？', '会请求系统把待删箱中的 ' + t.n + ' 项内容移入系统回收站。移入后仍占用存储，直到系统清除或恢复；具体以系统回收站显示为准。', '继续', function () {
       if (S.busy) return;
+      if (!trashConfirmStillValid(snap)) {
+        toast('待删箱或权限状态已变化，请重新确认');
+        return;
+      }
       S.busy = true;
       busyShow('等待系统确认…');
       try {
-        window.bridge.trashAssets(JSON.stringify(ids));
+        window.bridge.trashAssets(JSON.stringify(snap.ids));
       } catch (e) {
         S.busy = false; busyHide(); toast('调用失败');
       }
-    });
+    }, 'trash');
   }
 
 
@@ -6858,7 +6890,13 @@ function cardThumbUrl(a) {
       '会清除本地整理记录，不会删除相册中的文件，也不会恢复已删除的文件。主题、偏好设置和权限保持不变。',
       '重置',
       function () {
-        S.state = { keep: {}, trash: {}, filed: {}, gone: {}, goneAway: {}, cleaned: {} };
+        var oldState = S.state;
+        S.state = { keep: {}, trash: {}, filed: {}, gone: {}, goneAway: {}, cleaned: {}, protect: {}, lastTrash: null };
+        if (!saveState()) {
+          S.state = oldState;
+          toast('保存失败，请重试');
+          return;
+        }
         S.history = [];
         S.filter = { type: 'all', month: null, year: null, album: null };
         S.round = null;
@@ -6867,7 +6905,7 @@ function cardThumbUrl(a) {
         S.deckPos = 0;
         S.bp = null;
         persistBp();
-        if (!saveState()) { toast('保存失败，请重试'); return; }
+        invalidateTrashConfirm();
         recomputeDeck();
         renderDeck();
         renderHome();
@@ -7061,10 +7099,12 @@ function cardThumbUrl(a) {
     var email = CONTACT_EMAIL;
     try {
       if (window.bridge && window.bridge.copyText) {
-        window.bridge.copyText(email);
-        haptic(8);
-        toast('邮箱已复制');
-        return;
+        var copied = window.bridge.copyText(email);
+        if (copied !== false) {
+          haptic(8);
+          toast('邮箱已复制');
+          return;
+        }
       }
     } catch (e) {}
     try {
@@ -7215,6 +7255,7 @@ function cardThumbUrl(a) {
     }
   }
   function ensureLoaded(opts) {
+    invalidateTrashConfirm();
     opts = opts || {};
     var force = !!opts.force;
     if (!force && S.loaded && S.loadedPerm === S.perm && !S.loadError && !S.stale) {
@@ -7331,6 +7372,7 @@ function cardThumbUrl(a) {
   }
   window.onPermission = function (perm) {
     invalidatePurgeConfirm();
+    invalidateTrashConfirm();
     S.perm = perm || 'none';
     dropTransientForPermChange();
     S.assets = [];
@@ -7365,6 +7407,7 @@ function cardThumbUrl(a) {
 
   window.onAppResume = function () {
     invalidatePurgeConfirm();
+    invalidateTrashConfirm();
     applyKeepAwake();
     try {
       var p = getPermState();
@@ -7373,6 +7416,7 @@ function cardThumbUrl(a) {
   };
   window.onAppPause = function () {
     invalidatePurgeConfirm();
+    invalidateTrashConfirm();
     try { if (window.bridge && window.bridge.setKeepAwake) window.bridge.setKeepAwake(false); } catch (e) {}
   };
 
@@ -7401,7 +7445,6 @@ function cardThumbUrl(a) {
         for (var h = S.history.length - 1; h >= 0; h--) if (S.history[h] && S.history[h].id === id) S.history.splice(h, 1);
       }
       if (S.bp && S.bp.currentId && ids.indexOf(S.bp.currentId) >= 0) { /* keep position; it will advance */ }
-      S.history = [];
       if (!saveState()) {
         toast('已归档，但本地记录未保存，正在重新读取相册…');
         ensureLoaded({ force: true });
@@ -8160,7 +8203,7 @@ function cardThumbUrl(a) {
     updateHeader();
     syncBack();
     if (window.bridge && typeof window.bridge.checkUpdate === 'function') {
-      setTimeout(maybeAutoCheckUpdate, 2500);
+      autoUpdateTimer = setTimeout(maybeAutoCheckUpdate, 2500);
     }
   }
 
@@ -9646,6 +9689,7 @@ function cardThumbUrl(a) {
     var a = S.byId[id];
     var cur = validAccessible(a);
     if (!cur) { toast('这项内容已不可访问'); return; }
+    if (!S.state.protect || typeof S.state.protect !== 'object') S.state.protect = {};
     var was = !!(S.state.protect && S.state.protect[id]);
     if (was) delete S.state.protect[id]; else S.state.protect[id] = true;
     if (!saveState()) {

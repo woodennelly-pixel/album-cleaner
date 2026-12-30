@@ -1111,7 +1111,6 @@ public class MainActivity extends Activity {
         try {
             JSONArray arr = new JSONArray();
             for (Asset a : list) {
-                if (liveImageByVideo.containsKey(a.id)) continue;
                 JSONObject o = new JSONObject();
                 o.put("id", a.id);
                 o.put("t", a.type == 3 ? "v" : "i");
@@ -1606,21 +1605,93 @@ public class MainActivity extends Activity {
     private void doTrash(final String idsJson) {
         try {
             JSONArray arr = new JSONArray(idsJson);
+            if (arr == null || arr.length() == 0) {
+                notifyTrash(false, idsJson, null);
+                return;
+            }
+            final Object self = this;
+            boolean permOk = true;
+            try {
+                java.lang.reflect.Method m = self.getClass().getDeclaredMethod("permissionState");
+                m.setAccessible(true);
+                Object pv = m.invoke(self);
+                permOk = pv != null && !"none".equals(String.valueOf(pv));
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable t) {
+                permOk = false;
+            }
+            boolean resumedNow = true;
+            try {
+                java.lang.reflect.Field rf = self.getClass().getDeclaredField("resumed");
+                rf.setAccessible(true);
+                resumedNow = rf.getBoolean(self);
+            } catch (NoSuchFieldException ignored) {
+            } catch (Throwable t) {
+                resumedNow = false;
+            }
+            if (!permOk || !resumedNow || pendingTrashIds != null) {
+                notifyTrash(false, idsJson, null);
+                return;
+            }
             final ArrayList<Uri> uris = new ArrayList<>();
             HashSet<Long> seen = new HashSet<>();
             JSONArray items = new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
                 long id = arr.getLong(i);
-                if (seen.add(id)) {
-                    Uri u = uriFor(id);
-                    if (u != null) { uris.add(u); items.put(trashItemJson(id, id, false)); }
+                if (!seen.add(id)) {
+                    notifyTrash(false, idsJson, null);
+                    return;
                 }
-                // 成对实况：删图时连同名视频一起进回收站
-                Long pv = liveVideoByImage.get(id);
-                if (pv != null && seen.add(pv)) {
-                    Uri vu = uriFor(pv);
-                    if (vu != null) { uris.add(vu); items.put(trashItemJson(pv, id, true)); }
+                if (idToName == null || !idToName.containsKey(id) || idToPath == null || !idToPath.containsKey(id)) {
+                    notifyTrash(false, idsJson, null);
+                    return;
                 }
+                boolean idComplete = true;
+                String[] idFields = { "idToType", "idToMime", "idToSize", "idToVol", "idToDate" };
+                for (int k = 0; k < idFields.length; k++) {
+                    try {
+                        java.lang.reflect.Field f = self.getClass().getDeclaredField(idFields[k]);
+                        f.setAccessible(true);
+                        Object mv = f.get(self);
+                        if (mv instanceof java.util.Map && !((java.util.Map) mv).containsKey(id)) {
+                            idComplete = false;
+                            break;
+                        }
+                    } catch (NoSuchFieldException ignored) {
+                    } catch (Throwable t) {
+                        idComplete = false;
+                    }
+                }
+                if (!idComplete) {
+                    notifyTrash(false, idsJson, null);
+                    return;
+                }
+                try {
+                    java.lang.reflect.Field tf = self.getClass().getDeclaredField("idToType");
+                    tf.setAccessible(true);
+                    Object tv = tf.get(self);
+                    if (tv instanceof java.util.Map) {
+                        Object tvv = ((java.util.Map) tv).get(id);
+                        if (tvv instanceof Number) {
+                            int expectedType = (id & 1L) == 1L ? 3 : 1;
+                            if (((Number) tvv).intValue() != expectedType) {
+                                notifyTrash(false, idsJson, null);
+                                return;
+                            }
+                        }
+                    }
+                } catch (NoSuchFieldException ignored) {
+                } catch (Throwable t) {
+                    notifyTrash(false, idsJson, null);
+                    return;
+                }
+                Uri u = uriFor(id);
+                if (u == null) {
+                    notifyTrash(false, idsJson, null);
+                    return;
+                }
+                uris.add(u);
+                items.put(trashItemJson(id, id, false));
             }
             if (uris.isEmpty()) {
                 notifyTrash(false, idsJson, null);
@@ -1631,6 +1702,32 @@ public class MainActivity extends Activity {
             pendingTrashBefore = captureFree(items).toString();
             runOnUiThread(new Runnable() {
                 @Override public void run() {
+                    boolean permStill = true;
+                    try {
+                        java.lang.reflect.Method m = self.getClass().getDeclaredMethod("permissionState");
+                        m.setAccessible(true);
+                        Object pv = m.invoke(self);
+                        permStill = pv != null && !"none".equals(String.valueOf(pv));
+                    } catch (NoSuchMethodException ignored) {
+                    } catch (Throwable t) {
+                        permStill = false;
+                    }
+                    boolean resumedStill = true;
+                    try {
+                        java.lang.reflect.Field rf = self.getClass().getDeclaredField("resumed");
+                        rf.setAccessible(true);
+                        resumedStill = rf.getBoolean(self);
+                    } catch (NoSuchFieldException ignored) {
+                    } catch (Throwable t) {
+                        resumedStill = false;
+                    }
+                    if (!permStill || !resumedStill || pendingTrashIds == null || !idsJson.equals(pendingTrashIds)) {
+                        pendingTrashIds = null;
+                        pendingTrashItems = null;
+                        pendingTrashBefore = null;
+                        notifyTrash(false, idsJson, null);
+                        return;
+                    }
                     try {
                         PendingIntent pi = MediaStore.createTrashRequest(getContentResolver(), uris, true);
                         startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH, null, 0, 0, 0);
@@ -2242,12 +2339,6 @@ public class MainActivity extends Activity {
                 long id = arr.getLong(i);
                 Uri u = uriFor(id);
                 if (u != null) uris.add(u);
-                // 成对实况：归档/移动时连同名视频一起写权限并移动
-                Long pv = liveVideoByImage.get(id);
-                if (pv != null) {
-                    Uri vu = uriFor(pv);
-                    if (vu != null) uris.add(vu);
-                }
             }
             final String safe = sanitizeTarget(album);
             if (uris.isEmpty() || safe.isEmpty()) {
@@ -2309,19 +2400,6 @@ public class MainActivity extends Activity {
                     int n = getContentResolver().update(uri, cv, null, null);
                     if (n > 0) {
                         moved++;
-                        if (!video) {
-                            // 把成对实况视频移到图片同一目录，保持后续还能配对
-                            Long pv = liveVideoByImage.get(id);
-                            if (pv != null) {
-                                Uri vuri = uriFor(pv);
-                                if (vuri != null) {
-                                    ContentValues vcv = new ContentValues();
-                                    vcv.put(MediaStore.MediaColumns.RELATIVE_PATH, target);
-                                    try { getContentResolver().update(vuri, vcv, null, null); }
-                                    catch (Throwable e) { Log.w(TAG, "move live video failed " + pv, e); }
-                                }
-                            }
-                        }
                     }
                 } catch (Throwable e) {
                     Log.w(TAG, "move failed " + id, e);
@@ -4249,17 +4327,35 @@ public class MainActivity extends Activity {
         }
 
          @JavascriptInterface
-         public void copyText(final String text) {
-             if (text == null) return;
+         public boolean copyText(final String text) {
+             if (text == null) return false;
              final String value = text;
-             runOnUiThread(new Runnable() {
+             final boolean[] ok = { false };
+             final Runnable write = new Runnable() {
                  @Override public void run() {
                      try {
                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("遇影", value));
+                         if (cm != null) {
+                             cm.setPrimaryClip(ClipData.newPlainText("遇影", value));
+                             ok[0] = true;
+                         }
                      } catch (Throwable ignored) {}
                  }
-             });
+             };
+             try {
+                 if (Looper.myLooper() == Looper.getMainLooper()) {
+                     write.run();
+                 } else {
+                     final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                     runOnUiThread(new Runnable() {
+                         @Override public void run() {
+                             try { write.run(); } finally { latch.countDown(); }
+                         }
+                     });
+                     latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                 }
+             } catch (Throwable ignored) {}
+             return ok[0];
          }
 
          @JavascriptInterface
