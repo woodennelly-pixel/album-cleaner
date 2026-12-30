@@ -21,7 +21,7 @@
 ## 下载与安装
 
 - 在 [Releases](https://github.com/woodennelly-pixel/album-cleaner/releases/latest) 下载最新 APK。
-- 直接下载 v1.4：[album-cleaner-v1.4.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v1.4/album-cleaner-v1.4.apk)
+- 直接下载 v3.5：[album-cleaner-v3.5.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.5/album-cleaner-v3.5.apk)
 - 用文件管理器打开 APK，允许「安装未知应用」后安装；覆盖安装旧版会保留整理进度。
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现部分授权选项，选全部允许）。
 - 开启联网补充地点时，系统还会询问「读取照片位置」；拒绝后地点会显示「未授权读取照片位置」，不影响整理和删除。
