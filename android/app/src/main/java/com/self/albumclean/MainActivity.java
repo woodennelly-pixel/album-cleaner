@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
     private static final int REQ_LOC_PERM = 1004;
     private static final int REQ_RESTORE = 1005;
     private static final int REQ_PURGE = 1006;
+    private static final int REQ_PURGE_BATCH = 1007;
 
     private WebView webView;
     private volatile Dialog videoDialog;
@@ -144,8 +145,11 @@ public class MainActivity extends Activity {
     private volatile String pendingRestoreItems = null;
     private final Object purgeLock = new Object();
     private final Map<String, PurgeSnapshot> purgeTokens = new HashMap<>();
+    private final Map<String, List<PurgeSnapshot>> purgeBatches = new HashMap<>();
     private final SecureRandom purgeRandom = new SecureRandom();
     private PurgeSnapshot pendingPurge = null;
+    private List<PurgeSnapshot> pendingBatch = null;
+    private String pendingBatchToken = "";
     private volatile String pendingMoveIds = null;
     private volatile String pendingAlbum = null;
     private volatile boolean backIntercept = false;
@@ -1655,7 +1659,8 @@ public class MainActivity extends Activity {
             }
             JSONArray items = new JSONArray();
             long totalSize = 0;
-            synchronized (purgeLock) { purgeTokens.clear(); }
+            synchronized (purgeLock) { purgeTokens.clear(); purgeBatches.clear(); }
+            List<PurgeSnapshot> eligible = new ArrayList<>();
             String[] tables = {
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString(),
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()
@@ -1765,6 +1770,7 @@ public class MainActivity extends Activity {
                             String tk = newPurgeToken();
                             PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime, genAdded);
                             synchronized (purgeLock) { purgeTokens.put(tk, sn); }
+                            eligible.add(sn);
                             o.put("tk", tk);
                         }
                         items.put(o);
@@ -1777,6 +1783,13 @@ public class MainActivity extends Activity {
                 } finally {
                     if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
                 }
+            }
+            // 一键批量仅在图片、视频两表均完整读取且行身份完整时下发；查询异常或降级投影不下发。
+            if (!anyError && !eligible.isEmpty()) {
+                String batchTk = newPurgeToken();
+                synchronized (purgeLock) { purgeBatches.put(batchTk, eligible); }
+                res.put("batchTk", batchTk);
+                res.put("batchCount", eligible.size());
             }
             res.put("supported", !anyError || items.length() > 0 || errText.isEmpty());
             if (anyError) res.put("warning", errText);
@@ -1913,8 +1926,8 @@ public class MainActivity extends Activity {
                 notifyPurge("stale", tk, null, "列表已更新或该确认已失效，请重新读取后再试");
                 return;
             }
-            if (pendingPurge != null) {
-                notifyPurge("blocked", tk, sn, "上一项彻底删除请求尚未结束，本次未执行");
+            if (pendingPurge != null || pendingBatch != null) {
+                notifyPurge("blocked", tk, sn, "上一条彻底删除请求尚未结束，本次未执行");
                 return;
             }
             pendingPurge = sn;
@@ -1949,6 +1962,101 @@ public class MainActivity extends Activity {
                     synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
                     notifyPurge("error", tk, sn, "未能发起彻底删除请求");
                 }
+            }
+        });
+    }
+
+    // 一键彻底删除：只使用列表读取时生成的一批快照；整批任一项目身份或状态变化即整批拒绝。
+    private void doPurgeBatch(String token) {
+        final String bt = token == null ? "" : token;
+        final List<PurgeSnapshot> batch;
+        synchronized (purgeLock) {
+            batch = purgeBatches.remove(bt);
+            if (batch == null || batch.isEmpty()) {
+                notifyPurgeBatchState("stale", bt, "列表已更新或该确认已失效，请重新读取后再试");
+                return;
+            }
+            if (pendingPurge != null || pendingBatch != null) {
+                notifyPurgeBatchState("blocked", bt, "上一条彻底删除请求尚未结束，本次未执行");
+                return;
+            }
+            if (batch.size() > 2000) {
+                notifyPurgeBatchState("blocked", bt, "单次最多彻底删除 2000 项，本次未执行");
+                return;
+            }
+            pendingBatch = batch;
+            pendingBatchToken = bt;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final ArrayList<Uri> uris = new ArrayList<>();
+                try {
+                    for (int i = 0; i < batch.size(); i++) {
+                        PurgeSnapshot sn = batch.get(i);
+                        String why = verifyPurgeSnapshot(sn);
+                        if (!why.isEmpty()) {
+                            synchronized (purgeLock) {
+                                if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                            }
+                            notifyPurgeBatchState("blocked", bt, "列表中有项目已变化，未执行任何彻底删除：" + why);
+                            return;
+                        }
+                        uris.add(purgeRowUri(sn));
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "purge batch verify failed", t);
+                    synchronized (purgeLock) {
+                        if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                    }
+                    notifyPurgeBatchState("error", bt, "无法核对列表中的项目，未执行彻底删除");
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!resumed || isFinishing() || isDestroyed()) {
+                            synchronized (purgeLock) {
+                                if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                            }
+                            notifyPurgeBatchState("blocked", bt, "应用不在前台，未执行彻底删除");
+                            return;
+                        }
+                        try {
+                            PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                            startIntentSenderForResult(pi.getIntentSender(), REQ_PURGE_BATCH, null, 0, 0, 0);
+                        } catch (Throwable e) {
+                            Log.e(TAG, "purge batch request failed", e);
+                            synchronized (purgeLock) {
+                                if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                            }
+                            notifyPurgeBatchState("error", bt, "未能发起彻底删除请求");
+                        }
+                    }
+                });
+            }
+        }, "PurgeBatchVerify").start();
+    }
+
+    private void notifyPurgeBatchState(String state, String token, String note) {
+        JSONObject report = new JSONObject();
+        try {
+            if (note != null && !note.isEmpty()) report.put("note", note);
+        } catch (Throwable ignored) {}
+        notifyPurgeBatch(state, token, report);
+    }
+
+    private void notifyPurgeBatch(String state, String token, JSONObject report) {
+        if (report == null) report = new JSONObject();
+        try {
+            report.put("state", state == null ? "unknown" : state);
+            report.put("time", System.currentTimeMillis());
+        } catch (Throwable ignored) {}
+        final String js = "window.onPurgeBatchResult && window.onPurgeBatchResult(" + JSONObject.quote(state == null ? "unknown" : state) + ","
+                + JSONObject.quote(token == null ? "" : token) + ","
+                + JSONObject.quote(report.toString()) + ")";
+        if (webView == null) return;
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
             }
         });
     }
@@ -2276,6 +2384,54 @@ public class MainActivity extends Activity {
                         notifyPurge(state, sn.token, sn, note);
                     }
                 }, "PurgeVerify").start();
+            }
+        } else if (requestCode == REQ_PURGE_BATCH) {
+            final List<PurgeSnapshot> batch;
+            final String bt;
+            synchronized (purgeLock) {
+                batch = pendingBatch;
+                bt = pendingBatchToken;
+                pendingBatch = null;
+                pendingBatchToken = "";
+            }
+            if (batch == null || batch.isEmpty()) {
+                notifyPurgeBatchState("unknown", bt, "应用状态已变化，无法确认彻底删除结果，请重新读取系统回收站核对");
+            } else if (resultCode != RESULT_OK) {
+                notifyPurgeBatchState("cancelled", bt, "系统未允许或已取消，未执行彻底删除");
+            } else {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        int deleted = 0, still = 0, exists = 0, unknown = 0;
+                        JSONArray rows = new JSONArray();
+                        for (int i = 0; i < batch.size(); i++) {
+                            PurgeSnapshot sn = batch.get(i);
+                            String st = verifyAfterPurge(sn);
+                            if ("deleted".equals(st)) deleted++;
+                            else if ("stillTrashed".equals(st)) still++;
+                            else if ("exists".equals(st)) exists++;
+                            else unknown++;
+                            try {
+                                JSONObject o = new JSONObject();
+                                o.put("uid", sn.uid);
+                                o.put("n", sn.name);
+                                o.put("s", sn.size);
+                                o.put("state", st);
+                                rows.put(o);
+                            } catch (Throwable ignored) {}
+                        }
+                        JSONObject report = new JSONObject();
+                        try {
+                            report.put("total", batch.size());
+                            report.put("deleted", deleted);
+                            report.put("stillTrashed", still);
+                            report.put("exists", exists);
+                            report.put("unknown", unknown);
+                            report.put("items", rows);
+                            report.put("note", "系统已返回；按媒体库重查结果统计，不代表已释放空间");
+                        } catch (Throwable ignored) {}
+                        notifyPurgeBatch("completed", bt, report);
+                    }
+                }, "PurgeBatchVerify").start();
             }
         } else if (requestCode == REQ_MOVE) {
             final String ids = pendingMoveIds;
@@ -3501,6 +3657,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void deleteTrash(String token) {
             doPurge(token);
+        }
+
+        @JavascriptInterface
+        public void deleteTrashBatch(String token) {
+            doPurgeBatch(token);
         }
 
         @JavascriptInterface

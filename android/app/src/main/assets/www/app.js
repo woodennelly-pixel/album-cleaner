@@ -16,7 +16,7 @@
     filter: { type: 'all', month: null, year: null, album: null },
     randomMode: false,
     similar: { status: 'idle', done: 0, total: 0, entries: [], groups: [], picked: {}, skipped: {}, limit: 12, month: null, type: 'all' },
-    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null, pendingTk: '' },
+    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null, pendingTk: '', pendingBatchTk: '' },
     pending: [],
     deck: [],
     history: [],
@@ -7244,11 +7244,22 @@ function cardThumbUrl(a) {
     var items = d.items || [];
     var total = (typeof d.total === 'number') ? d.total : items.length;
     var totalSize = Number(d.totalSize) || 0;
+    var batchTk = (typeof d.batchTk === 'string' && /^[0-9a-f]{32}$/.test(d.batchTk)) ? d.batchTk : '';
+    var eligible = 0, eligibleSize = 0;
+    for (var bi = 0; bi < items.length; bi++) {
+      var bri = items[bi] || {};
+      if (typeof bri.tk === 'string' && /^[0-9a-f]{32}$/.test(bri.tk)) { eligible++; eligibleSize += Number(bri.s) || 0; }
+    }
+    var canBatch = !!batchTk && eligible > 0 && Number(d.batchCount) === eligible;
     var h = '<div class="st-card"><div class="st-total"><span>系统允许本应用看到的已回收媒体</span><b>' + fmtNum(total) + ' 项</b></div>';
     h += '<div class="st-sub">合计 ' + fmtSize(totalSize) + ' · 仍在系统回收站中占用存储</div>';
     if (d.warning) h += '<div class="st-warn">' + esc(d.warning) + '</div>';
     h += '<div class="st-actions"><button class="btn primary" data-sys-restore-all="1"' + (st.busy || S.busy || !items.length ? ' disabled' : '') + '>全部恢复' + (items.length ? '（' + fmtNum(total) + ' 项）' : '') + '</button>' +
       '<button class="btn" data-sys-refresh="1"' + (st.loading ? ' disabled' : '') + '>' + (st.loading ? '读取中…' : '重新读取') + '</button></div></div>';
+    if (canBatch) {
+      h += '<div class="st-card"><div class="st-sub">可彻底删除 ' + fmtNum(eligible) + ' 项 · 合计 ' + fmtSize(eligibleSize) + '（不会进入最近删除，不可恢复）</div>' +
+        '<div class="st-actions"><button class="btn danger" data-sys-purge-all="1"' + (st.busy || S.busy ? ' disabled' : '') + '>一键彻底删除（' + fmtNum(eligible) + ' 项）</button></div></div>';
+    }
     h += sysRestoreReportHtml();
     if (d.note) h += '<div class="sx-note">' + esc(d.note) + '</div>';
     if (!items.length) {
@@ -7322,12 +7333,38 @@ function cardThumbUrl(a) {
     try { window.bridge.deleteTrash(tk); }
     catch (e) { S.busy = false; S.sysTrash.busy = false; S.sysTrash.pendingTk = ''; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
   }
+  function doPurgeSysAll(tk) {
+    if (S.busy || S.sysTrash.busy) return;
+    if (!window.bridge || !window.bridge.deleteTrashBatch) { toast('当前版本不支持一键彻底删除'); return; }
+    S.busy = true; S.sysTrash.busy = true;
+    S.sysTrash.pendingBatchTk = tk;
+    busyShow('等待系统确认…');
+    if (S.screen === 'sysTrash') renderSysTrash();
+    try { window.bridge.deleteTrashBatch(tk); }
+    catch (e) { S.busy = false; S.sysTrash.busy = false; S.sysTrash.pendingBatchTk = ''; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
+  }
   function onSysTrashClick(e) {
-    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more],[data-sys-purge]') : null;
+    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more],[data-sys-purge],[data-sys-purge-all]') : null;
     if (!t) return;
     if (t.hasAttribute('data-sys-more')) { S.sysTrash.shown = (S.sysTrash.shown || 40) + 60; renderSysTrash(); return; }
     if (t.hasAttribute('data-sys-refresh')) { loadSysTrash(); return; }
     if (S.busy || S.sysTrash.busy) return;
+    if (t.hasAttribute('data-sys-purge-all')) {
+      var d = S.sysTrash.data || {};
+      var btk = (typeof d.batchTk === 'string' && /^[0-9a-f]{32}$/.test(d.batchTk)) ? d.batchTk : '';
+      var blist = d.items || [];
+      var bcount = 0, bsize = 0, skipped = 0;
+      for (var k = 0; k < blist.length; k++) {
+        var bi = blist[k] || {};
+        if (typeof bi.tk === 'string' && /^[0-9a-f]{32}$/.test(bi.tk)) { bcount++; bsize += Number(bi.s) || 0; } else skipped++;
+      }
+      if (!btk || !bcount || Number(d.batchCount) !== bcount) { toast('列表已更新，请重新读取后再试'); loadSysTrash(); return; }
+      if (!window.bridge || !window.bridge.deleteTrashBatch) { toast('当前版本不支持一键彻底删除'); return; }
+      var bmsg = '将彻底删除当前列表里全部 ' + bcount + ' 项（合计 ' + fmtSize(bsize) + '，包括尚未展开显示的项目）。它们会从系统回收站彻底删除、不可恢复，也不会进入最近删除' +
+        (skipped ? '；另有 ' + skipped + ' 项身份信息不完整，不会处理' : '') + '。接下来还会由系统统一确认一次。';
+      confirmBox('一键彻底删除 ' + bcount + ' 项？', bmsg, '全部彻底删除', function () { doPurgeSysAll(btk); }, 'purge');
+      return;
+    }
     if (t.hasAttribute('data-sys-purge')) {
       var ptk = t.getAttribute('data-sys-purge') || '';
       var list = (S.sysTrash.data && S.sysTrash.data.items) || [];
@@ -7423,6 +7460,47 @@ function cardThumbUrl(a) {
         if (changed) saveState();
       }
       ensureLoaded({ force: true });
+    }
+    if (S.screen === 'sysTrash') { renderSysTrash(); loadSysTrash(); }
+    toast(msg);
+  };
+  window.onPurgeBatchResult = function (state, tk, reportJson) {
+    if (!S.sysTrash.pendingBatchTk || tk !== S.sysTrash.pendingBatchTk) return;
+    S.sysTrash.pendingBatchTk = '';
+    busyHide();
+    S.busy = false; S.sysTrash.busy = false;
+    var report = null;
+    try { report = reportJson ? JSON.parse(reportJson) : null; } catch (e) { report = null; }
+    var msg = '';
+    if (state === 'completed' && report) {
+      var tot = Number(report.total) || 0, del = Number(report.deleted) || 0, still = Number(report.stillTrashed) || 0, ex = Number(report.exists) || 0, unk = Number(report.unknown) || 0;
+      if (tot > 0 && del === tot) {
+        msg = '系统已返回：' + del + ' 项在媒体库中查不到了';
+        var items = report.items || [];
+        var changed = false;
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          if (!it || it.state !== 'deleted' || it.uid == null) continue;
+          var k = String(it.uid);
+          if (S.state.trash[k]) { delete S.state.trash[k]; changed = true; }
+          if (S.state.gone[k]) { delete S.state.gone[k]; changed = true; }
+        }
+        if (changed) saveState();
+        ensureLoaded({ force: true });
+      } else {
+        msg = '系统已返回：' + del + ' 项查不到，' + still + ' 项仍在回收站，' + ex + ' 项仍在相册，' + unk + ' 项待核实';
+        if (del > 0) ensureLoaded({ force: true });
+      }
+    } else if (state === 'cancelled') {
+      msg = '系统未允许或已取消，未执行彻底删除';
+    } else if (state === 'stale') {
+      msg = '列表已更新或这次确认已失效，未执行彻底删除';
+    } else if (state === 'blocked') {
+      msg = (report && report.note) ? report.note : '列表中有项目已变化或已有待确认请求，未执行彻底删除';
+    } else if (state === 'error') {
+      msg = (report && report.note) ? report.note : '未能发起彻底删除请求';
+    } else {
+      msg = '已收到系统返回，但无法确认结果，请重新读取系统回收站核对';
     }
     if (S.screen === 'sysTrash') { renderSysTrash(); loadSysTrash(); }
     toast(msg);
