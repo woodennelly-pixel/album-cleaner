@@ -43,5 +43,10 @@
       android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
       android:configChanges="orientation|screenSize|keyboardHidden|uiMode|smallestScreenSize|screenLayout"
       android:screenOrientation="sensor" />
+    <provider
+      android:name=".UpdateApkProvider"
+      android:authorities="com.self.albumclean.update"
+      android:exported="false"
+      android:grantUriPermissions="true" />
   </application>
 </manifest>

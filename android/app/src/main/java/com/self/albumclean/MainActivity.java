@@ -3,7 +3,6 @@ package com.self.albumclean;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
-import android.app.DownloadManager;
 import android.app.PendingIntent;
 import android.content.ContentUris;
 import android.content.ClipData;
@@ -164,8 +163,9 @@ public class MainActivity extends Activity {
     private volatile boolean updateInstallLaunched = false;
     private volatile String updateVersion = "";
     private volatile String updateApkUrl = "";
+    private volatile long updateAssetSize = 0L;
+    private volatile String updateSha256 = "";
     private volatile String updateVerifiedVersion = "";
-    private volatile long updateDownloadId = -1L;
     private volatile File updateApkFile = null;
     private volatile String pendingMoveIds = null;
     private volatile String pendingAlbum = null;
@@ -3169,14 +3169,46 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static String updateDownloadReason(int reason) {
-        if (reason == DownloadManager.ERROR_INSUFFICIENT_SPACE) return "存储空间不足";
-        if (reason == DownloadManager.ERROR_DEVICE_NOT_FOUND) return "存储不可用";
-        if (reason == DownloadManager.ERROR_HTTP_DATA_ERROR) return "网络中断";
-        if (reason == DownloadManager.ERROR_UNHANDLED_HTTP_CODE) return "下载地址返回错误";
-        if (reason == DownloadManager.ERROR_FILE_ERROR) return "文件写入失败";
-        if (reason == DownloadManager.ERROR_CANNOT_RESUME) return "无法继续下载";
-        return "错误码 " + reason;
+    private static boolean updateUrlAllowed(String url, boolean initial) {
+        if (url == null) return false;
+        if (initial) return url.startsWith(UPDATE_DOWNLOAD_PREFIX);
+        try {
+            URL u = new URL(url);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.US);
+            return host.equals("github.com") || host.endsWith(".github.com")
+                    || host.endsWith(".githubusercontent.com");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String normalizeUpdateSha(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (s.startsWith("sha256:")) s = s.substring(7);
+        if (s.length() != 64) return "";
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "";
+        }
+        return s;
+    }
+
+    private static String sha256Hex(File file) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     private void notifyUpdateDownload(final String state, final String message, final String version, final int percent) {
@@ -3253,18 +3285,15 @@ public class MainActivity extends Activity {
                         startActivityForResult(i, REQ_INSTALL_PERM);
                         return;
                     }
-                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                    if (dm == null || updateDownloadId <= 0) {
+                    if (!version.equals(updateVerifiedVersion) || updateApkFile == null
+                            || !updateApkFile.isFile() || updateApkFile.length() <= 0) {
                         notifyUpdateDownload("error", "安装包状态已失效，请重新检查更新", version);
                         return;
                     }
-                    Uri uri = dm.getUriForDownloadedFile(updateDownloadId);
-                    if (uri == null) {
-                        notifyUpdateDownload("error", "无法取得安装包，请重新检查更新", version);
-                        return;
-                    }
+                    Uri uri = UpdateApkProvider.apkUri();
                     Intent install = new Intent(Intent.ACTION_VIEW);
                     install.setDataAndType(uri, UPDATE_APK_MIME);
+                    install.setClipData(ClipData.newRawUri("apk", uri));
                     install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivity(install);
                     updateWaitingPermission = false;
@@ -4124,6 +4153,7 @@ public class MainActivity extends Activity {
                             String bestVer = "", bestUrl = "";
                             long bestSize = 0;
                             String bestNotes = "", bestPublished = "";
+                            String bestSha = "";
                             for (int i = 0; i < arr.length(); i++) {
                                 JSONObject rel = arr.optJSONObject(i);
                                 if (rel == null || rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue;
@@ -4157,6 +4187,7 @@ public class MainActivity extends Activity {
                                     bestSize = chosen.optLong("size", 0);
                                     bestNotes = rel.isNull("body") ? "" : rel.optString("body", "");
                                     bestPublished = rel.isNull("published_at") ? "" : rel.optString("published_at", "");
+                                    bestSha = normalizeUpdateSha(chosen.optString("digest", ""));
                                 }
                             }
                             if (bestVer.isEmpty()) {
@@ -4177,6 +4208,8 @@ public class MainActivity extends Activity {
                                 res.put("size", bestSize);
                                 updateVersion = bestVer;
                                 updateApkUrl = bestUrl;
+                                updateAssetSize = bestSize;
+                                updateSha256 = bestSha;
                             }
                             notifyUpdateCheck(res);
                         } finally {
@@ -4199,13 +4232,18 @@ public class MainActivity extends Activity {
             final String ver = updateVersion;
             final String url = updateApkUrl;
             final String cur = currentVersionName();
+            final long assetSize = updateAssetSize;
+            final String assetSha = updateSha256 == null ? "" : updateSha256;
             if (ver == null || ver.isEmpty() || url == null || !url.startsWith(UPDATE_DOWNLOAD_PREFIX) || compareUpdateVersions(ver, cur) <= 0) {
                 notifyUpdateDownload("error", "更新信息已失效，请重新检查更新", "");
                 return;
             }
             if (updateDownloading) return;
-            if (ver.equals(updateVerifiedVersion) && updateDownloadId > 0 && updateApkFile != null
-                    && updateApkFile.exists() && verifyUpdateApk(updateApkFile, ver).isEmpty()) {
+            File verifiedFile = UpdateApkProvider.apkFile(MainActivity.this);
+            if (ver.equals(updateVerifiedVersion) && verifiedFile.isFile() && verifiedFile.length() > 0
+                    && (assetSha.isEmpty() || assetSha.equals(sha256Hex(verifiedFile)))
+                    && verifyUpdateApk(verifiedFile, ver).isEmpty()) {
+                updateApkFile = verifiedFile;
                 launchUpdateInstaller(ver);
                 return;
             }
@@ -4213,93 +4251,152 @@ public class MainActivity extends Activity {
             updateVerifiedVersion = "";
             updateInstallLaunched = false;
             updateWaitingPermission = false;
+            updateApkFile = null;
             notifyUpdateDownload("downloading", "正在下载更新…", ver, -1);
             new Thread(new Runnable() {
                 @Override public void run() {
+                    File part = null;
+                    HttpURLConnection active = null;
                     try {
-                        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                        if (dm == null) {
-                            notifyUpdateDownload("error", "系统下载服务不可用", ver);
+                        File dir = new File(getFilesDir(), "updates");
+                        if (!dir.exists() && !dir.mkdirs()) {
+                            notifyUpdateDownload("error", "无法创建更新目录", ver);
                             return;
                         }
-                        File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                        if (dir == null) dir = new File(getFilesDir(), "updates");
-                        if (!dir.exists()) dir.mkdirs();
-                        String fileName = "yuying-update-" + ver + ".apk";
-                        File outFile = new File(dir, fileName);
-                        if (outFile.exists()) outFile.delete();
-                        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                        req.setTitle("遇影 v" + ver + " 更新");
-                        req.setDescription("正在下载应用更新");
-                        req.setMimeType(UPDATE_APK_MIME);
-                        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                        req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, fileName);
-                        long id;
-                        try {
-                            id = dm.enqueue(req);
-                        } catch (Throwable t) {
-                            notifyUpdateDownload("error", "无法开始下载更新", ver);
+                        File outFile = new File(dir, UpdateApkProvider.APK_NAME);
+                        part = new File(dir, UpdateApkProvider.APK_NAME + ".part");
+                        if (part.exists()) part.delete();
+                        long need = assetSize > 0 ? assetSize : 0L;
+                        if (need > 0 && dir.getUsableSpace() > 0 && dir.getUsableSpace() < need + 4L * 1024L * 1024L) {
+                            notifyUpdateDownload("error", "存储空间不足，无法下载更新", ver);
                             return;
                         }
-                        updateDownloadId = id;
-                        updateApkFile = outFile;
-                        long startAt = SystemClock.uptimeMillis();
-                        int lastPct = -2;
+                        String current = url;
+                        int hops = 0;
                         while (true) {
-                            Thread.sleep(650);
-                            DownloadManager.Query q = new DownloadManager.Query().setFilterById(id);
-                            Cursor c = null;
-                            int status = -1, reason = 0;
-                            long done = 0, total = -1;
-                            try {
-                                c = dm.query(q);
-                                if (c != null && c.moveToFirst()) {
-                                    status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                                    reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
-                                    done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
-                                    total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                            if (!updateUrlAllowed(current, hops == 0)) {
+                                notifyUpdateDownload("error", "更新下载地址不安全，已取消", ver);
+                                return;
+                            }
+                            URL u = new URL(current);
+                            HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                            active = c;
+                            c.setInstanceFollowRedirects(false);
+                            c.setConnectTimeout(15000);
+                            c.setReadTimeout(25000);
+                            c.setUseCaches(false);
+                            c.setRequestProperty("Accept", "application/octet-stream");
+                            c.setRequestProperty("Accept-Encoding", "identity");
+                            c.setRequestProperty("User-Agent", "YuyingUpdater/" + cur);
+                            int code = c.getResponseCode();
+                            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                                String loc = c.getHeaderField("Location");
+                                c.disconnect();
+                                active = null;
+                                if (loc == null || loc.isEmpty() || hops >= 5) {
+                                    notifyUpdateDownload("error", "下载跳转异常，请稍后重试", ver);
+                                    return;
                                 }
+                                hops++;
+                                current = new URL(u, loc).toString();
+                                continue;
+                            }
+                            if (code != 200) {
+                                c.disconnect();
+                                active = null;
+                                notifyUpdateDownload("error", "下载地址返回错误（" + code + "）", ver);
+                                return;
+                            }
+                            long cl = -1L;
+                            try { cl = c.getContentLengthLong(); } catch (Throwable ignored) {}
+                            if (assetSize > 0 && cl > 0 && cl != assetSize) {
+                                c.disconnect();
+                                active = null;
+                                notifyUpdateDownload("error", "安装包大小与发布信息不一致", ver);
+                                return;
+                            }
+                            long total = cl > 0 ? cl : (assetSize > 0 ? assetSize : -1L);
+                            long written = 0L;
+                            int lastPct = -1;
+                            long lastEmit = 0L;
+                            long startAt = SystemClock.uptimeMillis();
+                            try (InputStream in = c.getInputStream();
+                                 OutputStream os = new FileOutputStream(part)) {
+                                byte[] buf = new byte[16 * 1024];
+                                int n;
+                                while ((n = in.read(buf)) != -1) {
+                                    if (n == 0) continue;
+                                    os.write(buf, 0, n);
+                                    written += n;
+                                    long now = SystemClock.uptimeMillis();
+                                    if (written > 200L * 1024L * 1024L || (total > 0 && written > total)) {
+                                        notifyUpdateDownload("error", "下载内容超过预期大小，已取消", ver);
+                                        return;
+                                    }
+                                    if (now - startAt > 10L * 60L * 1000L) {
+                                        notifyUpdateDownload("error", "下载超时，请检查网络后重试", ver);
+                                        return;
+                                    }
+                                    if (total > 0) {
+                                        int pct = (int) Math.min(100L, written * 100L / total);
+                                        if (pct != lastPct && (now - lastEmit >= 120L || pct == 100)) {
+                                            lastPct = pct;
+                                            lastEmit = now;
+                                            notifyUpdateDownload("downloading", "正在下载更新 " + pct + "%", ver, pct);
+                                        }
+                                    } else if (now - lastEmit >= 800L) {
+                                        lastEmit = now;
+                                        notifyUpdateDownload("downloading", "正在下载更新…已下载 " + (written / 1024L) + " KB", ver, -1);
+                                    }
+                                }
+                                os.flush();
                             } finally {
-                                if (c != null) c.close();
+                                c.disconnect();
+                                active = null;
                             }
-                            if (status == DownloadManager.STATUS_SUCCESSFUL) break;
-                            if (status == DownloadManager.STATUS_FAILED) {
-                                try { dm.remove(id); } catch (Throwable ignored) {}
-                                updateDownloadId = -1;
-                                updateApkFile = null;
-                                notifyUpdateDownload("error", "下载失败（" + updateDownloadReason(reason) + "）", ver);
+                            if (written <= 0) {
+                                notifyUpdateDownload("error", "下载内容为空，请稍后重试", ver);
                                 return;
                             }
-                            if (total > 0 && done >= 0) {
-                                int pct = (int) Math.min(100, Math.max(0, done * 100 / total));
-                                if (pct != lastPct) {
-                                    lastPct = pct;
-                                    notifyUpdateDownload("downloading", "正在下载更新 " + pct + "%", ver, pct);
-                                }
-                            }
-                            if (SystemClock.uptimeMillis() - startAt > 15L * 60L * 1000L) {
-                                try { dm.remove(id); } catch (Throwable ignored) {}
-                                updateDownloadId = -1;
-                                updateApkFile = null;
-                                notifyUpdateDownload("error", "下载超时，请检查网络后重试", ver);
+                            if (total > 0 && written != total) {
+                                notifyUpdateDownload("error", "下载未完成，请检查网络后重试", ver);
                                 return;
                             }
+                            break;
                         }
                         notifyUpdateDownload("verifying", "下载完成，正在校验安装包…", ver);
+                        if (part.length() <= 0 || (assetSize > 0 && part.length() != assetSize)) {
+                            notifyUpdateDownload("error", "安装包大小校验失败，请重新下载", ver);
+                            return;
+                        }
+                        if (!assetSha.isEmpty()) {
+                            String actual = sha256Hex(part);
+                            if (!assetSha.equals(actual)) {
+                                notifyUpdateDownload("error", "安装包完整性校验失败，请重新下载", ver);
+                                return;
+                            }
+                        }
+                        if (outFile.exists()) outFile.delete();
+                        if (!part.renameTo(outFile)) {
+                            notifyUpdateDownload("error", "无法保存安装包，请重试", ver);
+                            return;
+                        }
                         String bad = verifyUpdateApk(outFile, ver);
                         if (!bad.isEmpty()) {
                             try { outFile.delete(); } catch (Throwable ignored) {}
-                            try { dm.remove(id); } catch (Throwable ignored) {}
-                            updateDownloadId = -1;
-                            updateApkFile = null;
                             notifyUpdateDownload("error", bad, ver);
                             return;
                         }
+                        updateApkFile = outFile;
                         updateVerifiedVersion = ver;
                         launchUpdateInstaller(ver);
                     } catch (Throwable t) {
-                        notifyUpdateDownload("error", "更新下载失败，请稍后重试", ver);
+                        try { if (active != null) active.disconnect(); } catch (Throwable ignored) {}
+                        notifyUpdateDownload("error", "更新下载失败，请检查网络后重试", ver);
                     } finally {
+                        if (part != null && part.exists()) {
+                            try { part.delete(); } catch (Throwable ignored) {}
+                        }
                         updateDownloading = false;
                     }
                 }
