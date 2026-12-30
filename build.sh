@@ -24,6 +24,6 @@ cd android
 APK=app/build/outputs/apk/release/app-release.apk
 echo "APK: $(pwd)/$APK"
 if [ -d /sdcard/Download/DSH-Go ]; then
-  cp "$APK" /sdcard/Download/DSH-Go/相册整理.apk
-  echo "Copied: /sdcard/Download/DSH-Go/相册整理.apk"
+  cp "$APK" /sdcard/Download/DSH-Go/遇影.apk
+  echo "Copied: /sdcard/Download/DSH-Go/遇影.apk"
 fi

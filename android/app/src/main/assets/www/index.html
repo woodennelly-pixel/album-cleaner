@@ -4,8 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#EEF5FF">
-<title>相册整理</title>
+<meta name="theme-color" content="#F8F3EE">
+<title>遇影</title>
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem("albumclean_theme_v1");
+    if (t !== "light" && t !== "dark") {
+      t = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+    }
+    document.documentElement.setAttribute("data-theme", t);
+  } catch (e) {}
+})();
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,7 +29,7 @@
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
     <symbol id="i-restore" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h9a7 7 0 0 1 0 14h-2"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
-    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" style="fill:currentColor;stroke:none"/><circle cx="12" cy="12" r="1.6" style="fill:currentColor;stroke:none"/><circle cx="18.5" cy="12" r="1.6" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -39,20 +50,24 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.2 2"/></symbol>
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M10 3.5l1.6 4.2 4.2 1.6-4.2 1.6L10 15.1l-1.6-4.2L4.2 9.3l4.2-1.6z"/><path d="M17.5 14l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5"/><path d="M8.5 7.5h7M8.5 11h5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 2.6v5.7c0 4.3-2.8 7.6-7 9.7-4.2-2.1-7-5.4-7-9.7V5.6z"/><path d="M9 12l2.2 2.2L15.2 10"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5M13.5 5l-3 14"/></symbol>
+    <symbol id="i-broom" viewBox="0 0 24 24"><path d="M16.6 3.4 11 11.2"/><path d="M7.6 11.4l5.2 3.4-1.5 3.8a1.4 1.4 0 0 1-1.9.6l-4.4-3a1.3 1.3 0 0 1-.4-1.8z"/><path d="M8.6 13.1l3.6 2.3"/><path d="M11.2 11.2l1.7 1.1"/></symbol>
   </defs>
 </svg>
 
 <div id="app">
   <div id="auth">
     <div class="auth-icon"><svg class="icon"><use href="#i-photos"></use></svg></div>
-    <div class="auth-title">相册整理</div>
-    <div class="auth-sub">像刷卡片一样，清掉不要的照片</div>
+    <div class="auth-title">遇影</div>
+    <div class="auth-sub">像翻明信片一样，慢慢整理旧照片</div>
     <div class="auth-list">
-      <div class="auth-row"><div class="auth-arrow"><svg class="icon"><use href="#i-arrow-up"></use></svg></div><div><b>上滑 丢弃</b><small>先放进待删箱，清空时才真正删除</small></div></div>
+      <div class="auth-row"><div class="auth-arrow"><svg class="icon"><use href="#i-arrow-up"></use></svg></div><div><b>上滑 待删</b><small>先放进待删箱，清空时才真正删除</small></div></div>
       <div class="auth-row"><div class="auth-arrow"><svg class="icon"><use href="#i-arrow-down"></use></svg></div><div><b>下滑 保留</b><small>不再出现在待整理队列</small></div></div>
       <div class="auth-row"><div class="auth-arrow"><svg class="icon"><use href="#i-album"></use></svg></div><div><b>点相册 归档</b><small>移动到系统相册的相册里</small></div></div>
     </div>
-    <div class="auth-privacy">全部在本机处理，不联网、不上传。<br>删除会进入系统回收站，30 天内可恢复。</div>
+    <div class="auth-privacy">照片默认在本机处理，不会上传。<br>删除会进入系统回收站，具体恢复期限以系统回收站显示为准。</div>
     <button id="authPerm" class="btn primary big">允许访问相册</button>
     <button id="authSys" class="btn text">没弹出授权框？去系统设置</button>
   </div>
@@ -60,23 +75,36 @@
   <div id="homeScreen" class="screen">
     <div class="home-head">
       <div class="large-title">整理</div>
-      <button class="icon-btn glass" id="homeMore" aria-label="更多"><svg class="icon"><use href="#i-more"></use></svg></button>
-    </div>
-    <div class="segmented" id="homeSeg">
-      <button class="seg-btn active" data-home-seg="pending">未整理</button>
-      <button class="seg-btn" data-home-seg="albums">相簿</button>
+      <button class="icon-btn" id="homeMore" aria-label="设置"><svg class="icon"><use href="#i-settings"></use></svg></button>
     </div>
     <div class="home-body" id="homeBody"></div>
   </div>
 
+  <div id="albumsPage" class="page has-tabbar hidden">
+    <div class="page-head plain">
+      <div class="page-title">相簿</div>
+    </div>
+    <div class="page-body albums-body" id="albumsBody"></div>
+  </div>
+
   <div id="deckScreen" class="screen hidden">
     <div class="topbar">
-      <button class="icon-btn glass" id="deckBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
-      <button class="icon-btn glass" id="undoBtn" aria-label="撤销"><svg class="icon"><use href="#i-undo"></use></svg></button>
-      <div class="hdr-center" id="counter">正在读取…</div>
-      <button class="icon-btn glass" id="settingsBtn" aria-label="设置"><svg class="icon"><use href="#i-settings"></use></svg></button>
+      <button class="icon-btn" id="deckBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="scope">
+        <div class="scope-line" id="scopeLine">
+          <button class="random-month-btn hidden" id="randomMonthBtn" aria-label="换一个月份"><svg class="icon"><use href="#i-shuffle"></use></svg></button>
+          <div class="scope-title" id="scopeTitle">全部</div>
+          <button class="scope-count" id="scopeCount" type="button">正在读取…</button>
+        </div>
+      </div>
+      <button class="filter-btn" id="filterBtn" aria-label="筛选"><svg class="icon"><use href="#i-filter"></use></svg></button>
     </div>
-    <div class="chips" id="chips"></div>
+    <div class="deck-pos" id="deckPos">
+      <div class="deck-pos-track" id="deckPosTrack" role="slider" tabindex="0" aria-label="浏览位置" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" aria-valuetext="第 1 项，共 1 项">
+        <div class="deck-pos-rail"><i id="deckPosFill"></i><span class="deck-pos-thumb" id="deckPosThumb"></span></div>
+      </div>
+      <div class="deck-pos-num" id="deckPosNum">— / —</div>
+    </div>
     <div class="perm-banner hidden" id="permBanner"><span>当前只显示部分照片，允许访问全部后整理更完整</span><button id="permBannerBtn">允许全部</button></div>
     <div class="deck" id="deck">
       <div id="cardLayer"></div>
@@ -88,21 +116,35 @@
       </div>
       <div id="flyLayer"></div>
     </div>
-    <div class="bottom">
-      <div class="album-bar" id="albumBar"></div>
-      <div class="bottom-row">
-        <button class="trash-btn" id="trashBtn"><svg class="icon"><use href="#i-trash"></use></svg><span>待删箱</span><b id="trashCount">0</b></button>
-        <div class="gesture-tip">↑ 丢弃 · ↓ 保留 · 点图看大图</div>
+    <div class="bottom" id="deckBottom">
+      <div class="deck-tools">
+        <button class="undo-link" id="undoBtn" aria-label="撤销"><svg class="icon"><use href="#i-undo"></use></svg><span class="sr-only">撤销</span></button>
+        <button class="trash-link" id="trashBtn" aria-label="查看待删箱，共 0 项"><svg class="icon"><use href="#i-trash"></use></svg><span class="sr-only">查看待删箱</span><b id="trashCount">0</b></button>
       </div>
+      <div class="action-row">
+        <button class="action-btn trash" id="actionTrash"><svg class="icon"><use href="#i-arrow-up"></use></svg><span>待删</span></button>
+        <button class="action-btn archive" id="actionArchive"><svg class="icon"><use href="#i-folder"></use></svg><span>归档</span></button>
+        <button class="action-btn keep" id="actionKeep"><svg class="icon"><use href="#i-arrow-down"></use></svg><span>保留</span></button>
+      </div>
+      <div class="gesture-tip">上滑待删 · 下滑保留 · 点图看全图</div>
     </div>
   </div>
 
-  <div id="trashPage" class="page hidden">
-    <div class="page-head">
-      <button class="icon-btn glass" id="trashBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+  <div id="trashPage" class="page has-tabbar hidden">
+    <div class="page-head plain">
       <div class="page-title" id="trashTitle">待删箱</div>
+      <div class="page-count" id="trashPageCount"></div>
     </div>
-    <div class="page-body"><div class="trash-grid" id="trashGrid"></div></div>
+    <div class="perm-banner hidden" id="trashPermBanner"><span>当前只显示已授权内容，允许访问全部后整理更完整</span><button id="trashPermBtn">允许全部</button></div>
+    <div class="page-body" id="trashBody">
+      <button class="sys-trash-entry" id="trashSysBtn" type="button">
+        <span class="sys-trash-ico"><svg class="icon"><use href="#i-trash"></use></svg></span>
+        <span class="sys-trash-main"><b>系统回收站</b><small>查看本应用可见的已回收媒体、恢复</small></span>
+        <span class="chev">›</span>
+      </button>
+      <div class="trash-verify hidden" id="trashVerify"></div>
+      <div class="trash-grid" id="trashGrid"></div>
+    </div>
     <div class="trash-foot">
       <button class="btn danger" id="trashEmptyBtn">清空待删箱</button>
       <div class="trash-note" id="trashNote"></div>
@@ -111,45 +153,88 @@
 
   <div id="settingsPage" class="page hidden">
     <div class="page-head">
-      <button class="icon-btn glass" id="settingsBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
-      <div class="page-title">更多</div>
+      <button class="icon-btn" id="settingsBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="page-title">设置</div>
     </div>
     <div class="page-body settings-body" id="settingsContent"></div>
   </div>
 
   <div id="similarPage" class="page hidden">
     <div class="page-head">
-      <button class="icon-btn glass" id="similarBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <button class="icon-btn" id="similarBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
       <div class="page-title">相似内容</div>
     </div>
     <div class="page-body" id="similarContent"></div>
   </div>
 
+  <div id="deepPage" class="page hidden">
+    <div class="page-head">
+      <button class="icon-btn" id="deepBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="page-title" id="deepTitle">深度清理</div>
+      <button class="icon-btn deep-gear" id="deepSettingsBtn" aria-label="深度清理设置"><svg class="icon"><use href="#i-settings"></use></svg></button>
+    </div>
+    <div class="page-body deep-body" id="deepContent"></div>
+  </div>
+
+  <div id="statsPage" class="page hidden">
+    <div class="page-head">
+      <button class="icon-btn" id="statsBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="page-title">整理统计</div>
+    </div>
+    <div class="page-body stats-body" id="statsContent"></div>
+  </div>
+
+  <div id="aboutPage" class="page hidden">
+    <div class="page-head">
+      <button class="icon-btn" id="aboutBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="page-title">关于本应用</div>
+    </div>
+    <div class="page-body about-body" id="aboutContent"></div>
+  </div>
+
   <div id="memoryPage" class="page hidden">
     <div class="page-head">
-      <button class="icon-btn glass" id="memoryBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <button class="icon-btn" id="memoryBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
       <div class="page-title" id="memoryTitle">回忆盲盒</div>
     </div>
     <div class="page-body memory-body" id="memoryContent"></div>
   </div>
+
+  <div id="colorPage" class="page hidden">
+    <div class="page-head">
+      <button class="icon-btn" id="colorBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="page-title">色彩墙</div>
+    </div>
+    <div class="page-body color-body" id="colorBody"></div>
+  </div>
+
+  <div id="sysTrashPage" class="page hidden">
+    <div class="page-head">
+      <button class="icon-btn" id="sysTrashBack" aria-label="返回"><svg class="icon"><use href="#i-back"></use></svg></button>
+      <div class="page-title">系统回收站</div>
+    </div>
+    <div class="page-body sys-trash-body" id="sysTrashBody"></div>
+  </div>
 </div>
 
 <nav id="tabbar" class="tabbar hidden" aria-label="主导航">
-  <button class="tab active" data-tab="home"><svg class="icon"><use href="#i-grid"></use></svg><span>整理</span></button>
-  <button class="tab" data-tab="deck"><svg class="icon"><use href="#i-photos"></use></svg><span>照片</span></button>
+  <button class="tab active" data-tab="home"><svg class="icon"><use href="#i-photos"></use></svg><span>整理</span></button>
   <button class="tab" data-tab="albums"><svg class="icon"><use href="#i-album"></use></svg><span>相簿</span></button>
-  <button class="tab" data-tab="more"><svg class="icon"><use href="#i-more"></use></svg><span>更多</span></button>
+  <button class="tab" data-tab="trash"><svg class="icon"><use href="#i-trash"></use></svg><span>待删箱</span><i class="tab-badge hidden" id="tabTrashBadge">0</i></button>
 </nav>
 
 <div id="preview" class="hidden">
   <div class="pv-head">
-    <button class="icon-btn glass-dark" id="pvClose" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+    <button class="icon-btn dark" id="pvClose" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
     <div class="pv-name" id="pvName"></div>
     <div class="pv-count" id="pvCount"></div>
   </div>
+  <div id="pvMark" class="pv-mark hidden" aria-hidden="true"></div>
   <div class="pv-stage">
     <button class="pv-nav pv-prev" id="pvPrev" aria-label="上一张"><svg class="icon"><use href="#i-back"></use></svg></button>
     <img id="pvImg" alt="" draggable="false">
+    <video id="pvVideo" class="pv-video hidden" muted playsinline preload="metadata"></video>
+    <button class="pv-live hidden" id="pvLive" aria-label="播放实况"><svg class="icon"><use href="#i-play"></use></svg><span>实况</span></button>
     <button class="pv-play hidden" id="pvPlay" aria-label="播放视频"><svg class="icon"><use href="#i-play"></use></svg><span>播放视频</span></button>
     <button class="pv-nav pv-next" id="pvNext" aria-label="下一张"><svg class="icon"><use href="#i-forward"></use></svg></button>
   </div>
@@ -163,9 +248,34 @@
       <div class="sheet-grip"></div>
       <div class="sheet-title">归档到相册</div>
     </div>
+    <div id="albumQuick" class="album-quick"></div>
     <div class="new-album"><input id="albumNewInput" maxlength="40" placeholder="新建相册名…"><button id="albumNewBtn" class="btn small primary">新建</button></div>
     <div class="search-box"><svg class="icon"><use href="#i-search"></use></svg><input id="albumSearch" class="sheet-search" placeholder="搜索相册"></div>
     <div id="albumList" class="album-list"></div>
+  </div>
+</div>
+
+<div id="filterSheet" class="sheet-wrap hidden">
+  <div class="sheet-backdrop" data-close="filter"></div>
+  <div class="sheet">
+    <div class="sheet-head">
+      <div class="sheet-grip"></div>
+      <div class="sheet-title">筛选</div>
+    </div>
+    <div class="filter-body" id="filterBody"></div>
+    <div class="filter-foot"><button class="btn primary block" id="filterDoneBtn">查看结果</button></div>
+  </div>
+</div>
+
+<div id="infoSheet" class="sheet-wrap hidden">
+  <div class="sheet-backdrop" data-close="info"></div>
+  <div class="sheet">
+    <div class="sheet-head">
+      <div class="sheet-grip"></div>
+      <div class="sheet-title" id="infoTitle">照片信息</div>
+    </div>
+    <div class="info-body" id="infoBody"></div>
+    <button class="btn primary block" data-close-info="1">知道了</button>
   </div>
 </div>
 
@@ -175,8 +285,53 @@
     <div class="sheet-head">
       <div class="sheet-grip"></div>
       <div class="sheet-title">选择时间段</div>
+      <button class="icon-btn sheet-close" id="monthClose" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
     </div>
     <div id="monthList" class="month-list"></div>
+  </div>
+</div>
+
+<div id="themeSheet" class="sheet-wrap hidden">
+  <div class="sheet-backdrop" data-close="theme"></div>
+  <div class="sheet">
+    <div class="sheet-head"><div class="sheet-grip"></div><div class="sheet-title">外观主题</div></div>
+    <div class="option-list" id="themeOptions">
+      <button class="option-row" data-theme-set="system" type="button"><span>跟随系统</span><svg class="icon tick"><use href="#i-check"></use></svg></button>
+      <button class="option-row" data-theme-set="light" type="button"><span>浅色</span><svg class="icon tick"><use href="#i-check"></use></svg></button>
+      <button class="option-row" data-theme-set="dark" type="button"><span>深色</span><svg class="icon tick"><use href="#i-check"></use></svg></button>
+    </div>
+  </div>
+</div>
+
+<div id="orderSheet" class="sheet-wrap hidden">
+  <div class="sheet-backdrop" data-close="order"></div>
+  <div class="sheet">
+    <div class="sheet-head"><div class="sheet-grip"></div><div class="sheet-title">选择整理顺序</div></div>
+    <div class="option-list">
+      <button class="option-row" id="orderContinue" type="button"><span>继续上次整理</span></button>
+      <button class="option-row" id="orderNewest" type="button"><span>从最新开始</span><svg class="icon tick" data-order-tick="new"><use href="#i-check"></use></svg></button>
+      <button class="option-row" id="orderOldest" type="button"><span>从最早开始</span><svg class="icon tick" data-order-tick="old"><use href="#i-check"></use></svg></button>
+    </div>
+  </div>
+</div>
+
+<div id="locSheet" class="sheet-wrap hidden">
+  <div class="sheet-backdrop" data-close="loc"></div>
+  <div class="sheet">
+    <div class="sheet-head"><div class="sheet-grip"></div><div class="sheet-title">拍摄地点</div></div>
+    <div class="loc-body">
+      <div class="sheet-note">默认不联网反查地点，也不申请手机实时定位。地点仅显示到城市和行政区，不显示街道、门牌或经纬度。</div>
+      <div class="switch-row"><div><b>允许联网补充拍摄地点</b><small>开启后，照片中的拍摄坐标会发送给公开地图反查服务（BigDataCloud，失败时回退 OpenStreetMap）用于反查城市与行政区。不会上传照片本身。默认关闭。</small></div><button class="switch" id="locNetSwitch" role="switch" aria-checked="false" aria-label="允许联网补充拍摄地点"><i></i></button></div>
+      <div class="sheet-note">离线数据来源：本应用目前不内置离线行政区数据库；关闭联网补充时不会把坐标反查成地址，只显示照片中已经带有、可直接读取的地名信息。关闭联网后不发送任何坐标。</div>
+    </div>
+  </div>
+</div>
+
+<div id="textSheet" class="sheet-wrap hidden">
+  <div class="sheet-backdrop" data-close="text"></div>
+  <div class="sheet">
+    <div class="sheet-head"><div class="sheet-grip"></div><div class="sheet-title" id="textSheetTitle"></div></div>
+    <div class="text-sheet-body" id="textSheetBody"></div>
   </div>
 </div>
 
