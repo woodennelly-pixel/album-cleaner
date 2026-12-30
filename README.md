@@ -36,6 +36,9 @@
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现「选择照片和视频」的部分授权，选全部允许；之后也可在首页横幅或设置里改回全部）。
 - 整理进度只保存在本机 App 内；卸载 App 不会恢复已移入回收站或已删除的文件。
 
+历史迭代版本也保留在 Releases：
+[v1.2](https://github.com/woodennelly-pixel/album-cleaner/releases/tag/v1.2) · [v1.3](https://github.com/woodennelly-pixel/album-cleaner/releases/tag/v1.3) · [v1.4](https://github.com/woodennelly-pixel/album-cleaner/releases/tag/v1.4)（早期「相册整理」）· [v3.2 / v3.3 / v3.4 归档](https://github.com/woodennelly-pixel/album-cleaner/releases/tag/apk-history)（v3.4 原包丢失，由同一源码提交 `daab984` 重建，未改代码；校验和见该页说明）。
+
 完整操作说明见 [使用说明.md](使用说明.md)。
 
 ## 最近更新
