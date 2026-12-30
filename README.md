@@ -2,7 +2,7 @@
 
 一个在手机本地运行的相册整理工具：像翻牌堆一样上滑丢弃、下滑保留，把攒了几年的照片和视频慢慢理干净；再用深度清理、色彩墙、回忆盲盒和那年今日，把值得留下的旧时光重新翻出来。界面以宋体、亚麻白与雾蓝为主，支持浅色与深色。
 
-当前版本：**v3.12**（versionCode 38）· 包名 `com.self.albumclean` · Android 11 及以上
+当前版本：**v3.13**（versionCode 39）· 包名 `com.self.albumclean` · Android 11 及以上
 
 ![整理首页](docs/screens/01-home.png)
 
@@ -33,7 +33,7 @@
 ## 下载与安装
 
 - 最新版见 [Releases](https://github.com/woodennelly-pixel/album-cleaner/releases/latest)。
-- 直接下载 v3.12：[album-cleaner-v3.12.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.12/album-cleaner-v3.12.apk)
+- 直接下载 v3.13：[album-cleaner-v3.13.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.13/album-cleaner-v3.13.apk)
 - 从 v3.10 起支持应用内检查更新（v3.12 起启动有新版时弹窗展示更新内容）；更早的已发布版本（如 v3.5）需先手动安装一次 v3.10+，之后才能收到 App 内更新提示。
 - 用文件管理器打开 APK，允许「安装未知应用」后安装；覆盖安装同签名旧版会保留整理进度。
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现「选择照片和视频」的部分授权，选全部允许；之后也可在首页横幅或设置里改回全部）。
@@ -45,6 +45,9 @@
 完整操作说明见 [使用说明.md](使用说明.md)。
 
 ## 最近更新
+
+### v3.13（versionCode 39，2026-12-30）
+- 深度清理设置页界面整理：与「整理统计」统一为「灰色小标题 + 白色卡片 + 细分隔线」层级，卡片底色由米色改为白色；选项（灵敏度、近期原片、受保护目录）改为带描边的胶囊并自动换行，不再出现被截断的横向滚动；开关行增加分隔线与间距；修复按钮/文字糊在一起的问题。功能、数据与存储逻辑未改。
 
 ### v3.12（versionCode 38，2026-12-30）
 - 启动更新弹窗：打开 App 检测到新版时弹出（配色随遇影日/夜主题），展示该版本更新内容；左侧「下载并更新」，右侧「知道了」（只关闭本次，下次打开仍提示）。

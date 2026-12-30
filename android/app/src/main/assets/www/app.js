@@ -9313,12 +9313,12 @@ function cardThumbUrl(a) {
     var recent = +S.prefs.recentDays || 0;
     var dirs = S.prefs.protectedDirs || [];
     // sensitivity
-    var html = '<div class="deep-set-card"><div class="deep-set-title">低质量识别</div><div class="deep-set-desc">灵敏度越高，候选越多，也更容易误判。夜景、逆光、艺术虚化建议人工复核。</div>' +
+    var html = '<div class="deep-set-title">低质量识别</div><div class="deep-set-card"><div class="deep-set-desc">灵敏度越高，候选越多，也更容易误判。夜景、逆光、艺术虚化建议人工复核。</div>' +
       '<div class="deep-set-label">灵敏度</div><div class="deep-chips">' +
       deepLowerChip('保守', 'low', null, sens === 'low', 'set-sens', '') +
       deepLowerChip('标准', 'standard', null, sens === 'standard', 'set-sens', '') +
       deepLowerChip('灵敏', 'high', null, sens === 'high', 'set-sens', '') +
-      '</div>';
+      '</div><div class="deep-switch-list">';
     var swRows = [
       ['blur', '模糊', '清晰度低、画面发虚'],
       ['dark', '过暗', '整体亮度偏低'],
@@ -9330,9 +9330,9 @@ function cardThumbUrl(a) {
       html += '<div class="deep-switch-row"><div><b>' + sw[1] + '</b><small>' + sw[2] + '</small></div>' +
         '<button type="button" class="switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + sw[1] + '" data-deep-action="toggle-cat" data-cat="' + sw[0] + '"><i></i></button></div>';
     }
-    html += '</div>';
+    html += '</div></div>';
     // protection
-    html += '<div class="deep-set-card"><div class="deep-set-title">保护规则</div><div class="deep-set-desc">收藏、已保留、已归档、近期原片、手动保护和受保护目录不会进入建议，也不能被选择。可在此调整目录和近期范围，或在条目上取消手动保护。</div>' +
+    html += '<div class="deep-set-title">保护规则</div><div class="deep-set-card"><div class="deep-set-desc">收藏、已保留、已归档、近期原片、手动保护和受保护目录不会进入建议，也不能被选择。可在此调整目录和近期范围，或在条目上取消手动保护。</div>' +
       '<div class="deep-set-label">近期原片</div><div class="deep-chips">' +
       deepLowerChip('不保护', '0', null, recent === 0, 'set-recent', '') +
       deepLowerChip('7 天内', '7', null, recent === 7, 'set-recent', '') +
@@ -9355,7 +9355,7 @@ function cardThumbUrl(a) {
     } else html += '<div class="deep-tools-note">没有可用相册目录</div>';
     html += '</div>';
     // scan + notes
-    html += '<div class="deep-set-card"><div class="deep-set-title">扫描与缓存</div><div class="deep-set-desc">扫描只在本机计算；分类可能重叠，预计空间按文件去重。大文件不会自动选中。</div>' +
+    html += '<div class="deep-set-title">扫描与缓存</div><div class="deep-set-card"><div class="deep-set-desc">扫描只在本机计算；分类可能重叠，预计空间按文件去重。大文件不会自动选中。</div>' +
       '<div class="deep-tools"><span class="deep-tools-note">' + (S.deep.ready ? '已建立本机索引' : '尚未完成扫描') + '</span><button type="button" class="btn small' + (S.deep.status === 'scanning' ? ' off' : '') + '" data-deep-action="scan" data-force="1"' + (S.deep.status === 'scanning' ? ' disabled' : '') + '>重新扫描</button></div>' +
       '<div class="deep-note left">深度清理只写入应用待删箱；真正删除需要另行确认。</div></div>';
     return html;

@@ -1061,7 +1061,7 @@ button.row:active { opacity: .65; }
 @media (prefers-contrast: more) {
   :root { --album-deck-secondary: #4A4038; --album-accent: #3A5A68; --album-link: #2F4C59; }
   :root[data-theme="dark"] { --album-deck-secondary: #F0E9DB; --album-accent: #BFE2EE; --album-link: #BFE2EE; }
-  .hero-card, .sx-card, .set-card, .about-links { box-shadow: 0 0 0 1px var(--divider); }
+  .hero-card, .sx-card, .deep-set-card, .set-card, .about-links { box-shadow: 0 0 0 1px var(--divider); }
 }
 
 /* ---- bug04: trash verify / system trash ---- */
@@ -1222,15 +1222,25 @@ button.row:active { opacity: .65; }
 .deep-review-shot span { font-size: 11.5px; color: var(--text-2); }
 .deep-review-size { font-size: 20px; font-weight: 700; color: var(--link); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .deep-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
-.deep-set-card { margin-top: 12px; padding: 14px; border-radius: 16px; background: var(--surface); }
-.deep-set-title { font-size: 15px; font-weight: 600; }
-.deep-set-desc { margin-top: 3px; font-size: 12px; line-height: 1.55; color: var(--text-2); }
-.deep-set-label { margin: 12px 0 6px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); }
-.deep-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 10px 0; border-top: 1px solid var(--divider); }
+/* 深度清理设置：与整理统计同用“小标题 + 白卡片 + 分隔线”的层级，避免米色卡片上再放米色标签 */
+.deep-set-title { margin: 20px 4px 8px; font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--text-2); }
+.deep-set-card { margin: 0; padding: 16px 16px 14px; border-radius: 20px; background: var(--album-panel-bg); }
+.deep-set-desc { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-2); }
+.deep-set-label { margin: 16px 0 8px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.deep-set-card .deep-chips { flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; overflow: visible; }
+.deep-set-card .chip { background: var(--bg); box-shadow: inset 0 0 0 1px var(--divider); }
+.deep-set-card .chip.active { background: var(--album-primary-bg); color: var(--album-primary-fg); box-shadow: none; }
+.deep-switch-list { margin-top: 16px; border-top: 1px solid var(--divider); }
+.deep-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0; padding: 12px 0; border-top: 1px solid var(--divider); }
+.deep-switch-list .deep-switch-row:first-child { border-top: none; }
 .deep-switch-row > div { flex: 1; min-width: 0; }
-.deep-switch-row b { display: block; font-size: 14px; font-weight: 500; }
-.deep-switch-row small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-2); }
+.deep-switch-row b { display: block; font-size: 14.5px; font-weight: 500; line-height: 1.35; color: var(--text); }
+.deep-switch-row small { display: block; margin-top: 3px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
 .deep-switch-row .switch { flex: none; }
+.deep-set-card .deep-tools { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--divider); justify-content: space-between; }
+.deep-set-card .deep-tools-note { flex: 1 1 auto; font-size: 12.5px; }
+.deep-set-card .deep-tools .btn { background: var(--bg); color: var(--text); box-shadow: inset 0 0 0 1px var(--divider); }
+.deep-set-card .deep-note.left { margin-top: 12px; font-size: 12px; line-height: 1.6; }
 
 /* ---------- stage 4: footprints & color wall ---------- */
 .memory-grid.four .memory-card + .memory-card { padding-left: 0; }
