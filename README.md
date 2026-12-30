@@ -2,7 +2,7 @@
 
 一个在手机本地运行的相册整理工具：像翻牌堆一样上滑丢弃、下滑保留，把攒了几年的照片和视频慢慢理干净；再用深度清理、色彩墙、回忆盲盒和那年今日，把值得留下的旧时光重新翻出来。界面以宋体、亚麻白与雾蓝为主，支持浅色与深色。
 
-当前版本：**v3.13**（versionCode 39）· 包名 `com.self.albumclean` · Android 11 及以上
+当前版本：**v3.14**（versionCode 40）· 包名 `com.self.albumclean` · Android 11 及以上
 
 ![整理首页](docs/screens/01-home.png)
 
@@ -12,9 +12,9 @@
 | --- | --- | --- | --- |
 | ![卡片整理](docs/screens/02-deck.png) | ![深度清理](docs/screens/03-deep-clean.png) | ![色彩墙](docs/screens/05-color-wall.png) | ![回忆盲盒](docs/screens/07-memory.png) |
 
-还有：[大图预览](docs/screens/06-preview.png) · [截图整理](docs/screens/04-shot-clean.png) · [相簿](docs/screens/08-albums.png) · [设置](docs/screens/09-settings.png) · [深色首页](docs/screens/10-home-dark.png)
+还有：[大图预览](docs/screens/06-preview.png) · [截图整理](docs/screens/04-shot-clean.png) · [相簿](docs/screens/08-albums.png) · [设置](docs/screens/09-settings.png) · [联系作者](docs/screens/11-contact.png) · [深色首页](docs/screens/10-home-dark.png)
 
-> 截图由 `ui_screenshots.mjs` 使用合成演示数据生成，展示当前 v3.5 界面，不含任何真实相册内容。
+> 常规界面截图由 `ui_screenshots.mjs` 使用合成演示数据生成（不含任何真实相册内容）；联系作者页截图为离线合成测试渲染。
 
 ## 功能
 
@@ -24,6 +24,7 @@
 - **待删箱与系统回收站**：待删箱只是待删除清单，清空时才请求系统把文件移入回收站；移入后展示核对结果（已移入/仍在原处/待核实），并在 App 内可查看系统回收站中本应用可见的项目。
 - **应用内更新**：「设置 → 关于本应用 → 检查更新」读取 GitHub 最新正式版。每次打开 App 会自动检查一次，有新版时弹出更新说明弹窗（展示该版本的更新内容；左侧「下载并更新」、右侧「知道了」，知道了只关闭本次，下次打开仍会提示）；确认后由系统下载 APK、发出下载通知并打开系统安装器（首次会引导开启「安装未知应用」）。只访问 GitHub 公开 Releases，不上传照片与整理数据。
 - **系统回收站彻底删除**：在「待删箱 → 系统回收站」可对单项或全部可核验项目点「彻底删除 / 一键彻底删除」，经 App 与 Android 系统双重确认后由系统彻底删除，不可恢复、不进入最近删除；只覆盖本应用可见的回收项目，不代表已释放空间。
+- **联系作者**：在「设置 → 关于本应用 → 联系作者」可查看反馈建议与作者支付宝二维码。上方可一键复制邮箱 `woodennelly@gmail.com` 手动反馈 Bug / 功能建议，下方可扫码请作者喝奶茶；页面纯本地展示，不联网、不新增权限、不上传数据。
 - **大图预览与视频**：左右滑动切图；保留/待删/归档/打开；实况照片（JPEG 内嵌 MotionPhoto）自动静音播放一次，可点「实况」带声音重播；视频在应用内全屏播放（独立播放区等比居中、控件固定底部，可交系统播放器打开）。
 - **旧时光**：回忆盲盒随机翻旧照片；那年今日列出往年今天的照片；色彩墙按颜色（红橙黄绿青蓝紫粉棕白灰黑）浏览全部照片，可切换每行 5 列。
 - **相簿**：按系统相册目录列出每个相簿还有多少待整理，进入后只整理该相簿；整理时「归档」可移动到 `Pictures/<相册名>`（视频为 `Movies/<相册名>`）。
@@ -33,7 +34,7 @@
 ## 下载与安装
 
 - 最新版见 [Releases](https://github.com/woodennelly-pixel/album-cleaner/releases/latest)。
-- 直接下载 v3.13：[album-cleaner-v3.13.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.13/album-cleaner-v3.13.apk)
+- 直接下载 v3.14：[album-cleaner-v3.14.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.14/album-cleaner-v3.14.apk)
 - 从 v3.10 起支持应用内检查更新（v3.12 起启动有新版时弹窗展示更新内容）；更早的已发布版本（如 v3.5）需先手动安装一次 v3.10+，之后才能收到 App 内更新提示。
 - 用文件管理器打开 APK，允许「安装未知应用」后安装；覆盖安装同签名旧版会保留整理进度。
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现「选择照片和视频」的部分授权，选全部允许；之后也可在首页横幅或设置里改回全部）。
@@ -45,6 +46,9 @@
 完整操作说明见 [使用说明.md](使用说明.md)。
 
 ## 最近更新
+
+### v3.14（versionCode 40，2026-12-30）
+- 新增「联系作者」页：设置 → 关于本应用 下方进入；上栏「反馈建议」可复制作者邮箱 `woodennelly@gmail.com` 反馈 Bug 或功能建议；下栏「请作者喝个奶茶」展示支付宝收款二维码。页面纯本地展示，不联网、不新增权限、不收集数据；日/夜模式自适应。
 
 ### v3.13（versionCode 39，2026-12-30）
 - 深度清理设置页界面整理：与「整理统计」统一为「灰色小标题 + 白色卡片 + 细分隔线」层级，卡片底色由米色改为白色；选项（灵敏度、近期原片、受保护目录）改为带描边的胶囊并自动换行，不再出现被截断的横向滚动；开关行增加分隔线与间距；修复按钮/文字糊在一起的问题。功能、数据与存储逻辑未改。

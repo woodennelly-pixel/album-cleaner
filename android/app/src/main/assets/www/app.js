@@ -6611,6 +6611,7 @@ function cardThumbUrl(a) {
     for (var i = 0; i < ml.length; i++) ml[i].textContent = themeLabelOf(S.theme);
     if (S.screen === 'settings') renderSettings();
     if (S.screen === 'about') renderAbout();
+    if (S.screen === 'contact') renderContact();
   }
   function updateOrderSheetUI() {
     var cont = $('orderContinue');
@@ -6805,6 +6806,10 @@ function cardThumbUrl(a) {
         '<span class="set-main"><b>关于本应用</b></span>' +
         '<span class="set-value">v' + esc(getAppVersion()) + '</span>' + icon('chevron', 'row-chevron') +
       '</button>' +
+      '<button class="set-row set-row-btn" type="button" data-open-contact="1">' +
+        '<span class="set-ico">' + icon('mail') + '</span>' +
+        '<span class="set-main"><b>联系作者</b><small>反馈建议 · 请作者喝奶茶</small></span>' + icon('chevron', 'row-chevron') +
+      '</button>' +
       '<button class="set-row set-row-btn" type="button" data-check-update="1">' +
         '<span class="set-ico">' + icon('restore') + '</span>' +
         '<span class="set-main"><b>检查更新</b><small data-update-msg="1">' + esc(updateHintText()) + '</small></span>' +
@@ -6843,6 +6848,7 @@ function cardThumbUrl(a) {
     t = e.target.closest('[data-open-stats]');
     if (t) { openStatsPage(t.getAttribute('data-open-stats') || 'settings'); return; }
     if (e.target.closest('[data-open-about]')) { openAboutPage(); return; }
+    if (e.target.closest('[data-open-contact]')) { openContactPage(); return; }
     if (e.target.closest('[data-check-update]')) { onUpdateCheckClick(); return; }
     if (e.target.closest('#stPerm')) {
       if (S.perm === 'full') openSystemSettings(); else requestPerm();
@@ -7000,6 +7006,66 @@ function cardThumbUrl(a) {
     if (b) openTextSheet(b.getAttribute('data-about-open'));
   }
 
+  // ---------- contact author page ----------
+
+  var CONTACT_EMAIL = 'woodennelly@gmail.com';
+  function openContactPage() {
+    showScreen('contact', { noPush: true });
+    renderContact();
+  }
+  function renderContact() {
+    var box = $('contactContent');
+    if (!box) return;
+    box.innerHTML =
+      '<div class="contact-card">' +
+        '<div class="contact-head">' + icon('mail', 'contact-ico') +
+          '<div><h3>反馈建议</h3><p>Bug 反馈 · 功能建议</p></div>' +
+        '</div>' +
+        '<p class="contact-text">使用遇影时遇到 Bug，或者有想增加的新功能，欢迎把 <b>Bug 截图</b>和<b>详细故障情况</b>，或建议的具体内容发到作者邮箱：</p>' +
+        '<div class="contact-mail">' +
+          '<b>' + CONTACT_EMAIL + '</b>' +
+          '<button class="btn primary contact-copy" type="button" data-contact-copy="1">复制邮箱</button>' +
+        '</div>' +
+        '<p class="contact-tip">反馈 Bug 时，请尽量说明在哪个页面、做了什么操作、出现了什么情况；功能建议可以写写想解决什么问题、平时怎么用。</p>' +
+      '</div>' +
+      '<div class="contact-card contact-donate">' +
+        '<div class="contact-head">' + icon('heart', 'contact-ico') +
+          '<div><h3>请作者喝个奶茶</h3><p>感谢你的支持</p></div>' +
+        '</div>' +
+        '<p class="contact-text">如果遇影帮到了你，欢迎扫码请作者喝一杯奶茶。</p>' +
+        '<div class="contact-qr"><img src="alipay-qr.png" alt="作者支付宝收款二维码" width="220" height="220"></div>' +
+        '<p class="contact-qr-cap">支付宝扫码</p>' +
+      '</div>';
+  }
+  function copyContactEmail() {
+    var email = CONTACT_EMAIL;
+    try {
+      if (window.bridge && window.bridge.copyText) {
+        window.bridge.copyText(email);
+        haptic(8);
+        toast('邮箱已复制');
+        return;
+      }
+    } catch (e) {}
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = email;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      toast(ok ? '邮箱已复制' : '请长按邮箱地址复制');
+    } catch (e2) {
+      toast('请长按邮箱地址复制');
+    }
+  }
+  function onContactClick(e) {
+    if (e.target.closest('[data-contact-copy]')) copyContactEmail();
+  }
+
   // ---------- info sheet & range info ----------
 
   function infoRowsHtml(a) {
@@ -7104,6 +7170,7 @@ function cardThumbUrl(a) {
     if (S.screen === 'color') renderColorPage();
     if (S.screen === 'stats') renderStats();
     if (S.screen === 'about') renderAbout();
+    if (S.screen === 'contact') renderContact();
     updateTabbar();
     updateHeader();
     applyKeepAwake();
@@ -7771,8 +7838,8 @@ function cardThumbUrl(a) {
       S.navStack = [];
     }
     S.screen = name;
-    var pages = { home: 'homeScreen', deck: 'deckScreen', trash: 'trashPage', sysTrash: 'sysTrashPage', settings: 'settingsPage', similar: 'similarPage', deep: 'deepPage', memory: 'memoryPage', color: 'colorPage', albums: 'albumsPage', stats: 'statsPage', about: 'aboutPage' };
-    var ids = ['homeScreen', 'deckScreen', 'trashPage', 'sysTrashPage', 'settingsPage', 'similarPage', 'deepPage', 'memoryPage', 'colorPage', 'albumsPage', 'statsPage', 'aboutPage'];
+    var pages = { home: 'homeScreen', deck: 'deckScreen', trash: 'trashPage', sysTrash: 'sysTrashPage', settings: 'settingsPage', similar: 'similarPage', deep: 'deepPage', memory: 'memoryPage', color: 'colorPage', albums: 'albumsPage', stats: 'statsPage', about: 'aboutPage', contact: 'contactPage' };
+    var ids = ['homeScreen', 'deckScreen', 'trashPage', 'sysTrashPage', 'settingsPage', 'similarPage', 'deepPage', 'memoryPage', 'colorPage', 'albumsPage', 'statsPage', 'aboutPage', 'contactPage'];
     var dir = (name === 'home' || name === 'albums' || name === 'trash') && prev === 'deck' ? 'left' : 'right';
     for (var i = 0; i < ids.length; i++) {
       var el = $(ids[i]);
@@ -7802,6 +7869,7 @@ function cardThumbUrl(a) {
     if (name === 'color') renderColorPage();
     if (name === 'stats') renderStats();
     if (name === 'about') renderAbout();
+    if (name === 'contact') renderContact();
     updateTabbar();
     updateHeader();
     syncBack();
@@ -7813,6 +7881,7 @@ function cardThumbUrl(a) {
     var target;
     if (S.screen === 'stats') target = S.statsFrom === 'settings' ? 'settings' : 'home';
     else if (S.screen === 'about') target = 'settings';
+    else if (S.screen === 'contact') target = 'settings';
     else target = S.navStack.length ? S.navStack.pop() : 'home';
     if (S.navStack.length && S.navStack[S.navStack.length - 1] === target) S.navStack.pop();
     if (!target || target === S.screen) target = 'home';
@@ -7933,6 +8002,8 @@ function cardThumbUrl(a) {
     el = $('memoryContent'); if (el) el.addEventListener('click', onMemoryClick);
     el = $('settingsContent'); if (el) el.addEventListener('click', onSettingsClick);
     el = $('aboutContent'); if (el) el.addEventListener('click', onAboutClick);
+    el = $('contactBack'); if (el) el.addEventListener('click', goBack);
+    el = $('contactContent'); if (el) el.addEventListener('click', onContactClick);
     el = $('deepBack'); if (el) el.addEventListener('click', goBack);
     el = $('deepSettingsBtn'); if (el) el.addEventListener('click', openDeepSettings);
     el = $('deepContent'); if (el) {

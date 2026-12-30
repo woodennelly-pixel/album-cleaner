@@ -9,6 +9,7 @@ import android.content.ContentUris;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentValues;
+import android.content.ClipboardManager;
  import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -4246,6 +4247,20 @@ public class MainActivity extends Activity {
         public void setBackIntercept(boolean v) {
             backIntercept = v;
         }
+
+         @JavascriptInterface
+         public void copyText(final String text) {
+             if (text == null) return;
+             final String value = text;
+             runOnUiThread(new Runnable() {
+                 @Override public void run() {
+                     try {
+                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("遇影", value));
+                     } catch (Throwable ignored) {}
+                 }
+             });
+         }
 
          @JavascriptInterface
          public void haptic(int ms) {
