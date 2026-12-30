@@ -6891,7 +6891,11 @@ function cardThumbUrl(a) {
       '重置',
       function () {
         var oldState = S.state;
-        S.state = { keep: {}, trash: {}, filed: {}, gone: {}, goneAway: {}, cleaned: {}, protect: {}, lastTrash: null };
+        var keptProtect = {};
+        if (oldState && oldState.protect && typeof oldState.protect === 'object') {
+          for (var pk in oldState.protect) if (Object.prototype.hasOwnProperty.call(oldState.protect, pk)) keptProtect[pk] = oldState.protect[pk];
+        }
+        S.state = { keep: {}, trash: {}, filed: {}, gone: {}, goneAway: {}, cleaned: {}, protect: keptProtect, lastTrash: null };
         if (!saveState()) {
           S.state = oldState;
           toast('保存失败，请重试');
