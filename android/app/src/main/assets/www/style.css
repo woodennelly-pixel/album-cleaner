@@ -663,6 +663,31 @@ button.row:active { opacity: .65; }
 .confirm-msg { margin-top: 8px; font-size: 13.5px; line-height: 1.65; color: var(--text-2); overflow-wrap: anywhere; word-break: break-word; }
 .confirm-actions { display: flex; gap: 10px; margin-top: 18px; }
 .confirm-actions .btn { flex: 1; height: 46px; padding: 0 12px; border-radius: 14px; }
+
+/* ---------- in-app update dialog ---------- */
+#updateDialog { position: fixed; inset: 0; z-index: 47; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--sheet-backdrop); }
+#updateDialog.hidden { display: none; }
+.ud-card { position: relative; width: 100%; max-width: 342px; max-height: min(78vh, 620px); display: flex; flex-direction: column; padding: 27px 20px 18px; border-radius: 26px; background: var(--bg); color: var(--text); box-shadow: 0 24px 64px rgba(0, 0, 0, .28); animation: udPop .22s ease-out; }
+@keyframes udPop { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
+.ud-badge { position: absolute; top: -11px; left: 22px; height: 24px; padding: 0 11px; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; display: inline-flex; align-items: center; }
+.ud-head { flex: none; text-align: center; }
+.ud-title { margin: 0; font-family: var(--serif); font-size: 22px; font-weight: 700; line-height: 1.25; letter-spacing: .01em; color: var(--text); }
+.ud-meta { margin-top: 5px; font-size: 12.5px; font-weight: 500; color: var(--text-2); letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.ud-notes-wrap { flex: 1 1 auto; min-height: 0; margin-top: 15px; padding: 13px 15px 12px; border-radius: 18px; background: var(--surface); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.ud-notes { font-size: 13.5px; line-height: 1.68; color: var(--text); overflow-wrap: anywhere; word-break: break-word; }
+.ud-notes p { margin: 0 0 8px; }
+.ud-notes p:last-child, .ud-notes ul:last-child { margin-bottom: 0; }
+.ud-notes ul { margin: 0 0 8px; padding-left: 18px; }
+.ud-notes li { margin: 0 0 5px; }
+.ud-notes li:last-child { margin-bottom: 0; }
+.ud-notes .ud-nh { margin: 2px 0 6px; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.ud-notes .ud-nh:first-child { margin-top: 0; }
+.ud-notes b { font-weight: 600; }
+.ud-actions { flex: none; display: flex; gap: 10px; margin-top: 16px; }
+.ud-actions .btn { flex: 1; height: 46px; padding: 0 12px; border-radius: 15px; font-size: 14.5px; font-weight: 600; }
+.ud-download { background: var(--link); color: var(--bg); }
+.ud-later { background: var(--surface); color: var(--text); font-weight: 500; }
+
 #loading, #busy { position: fixed; inset: 0; z-index: 70; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(0, 0, 0, .42); color: #fff; font-size: 13.5px; font-weight: 500; }
 #loading.hidden, #busy.hidden { display: none; }
 #toast { position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 80; max-width: 84vw; padding: 10px 16px; border-radius: 999px; background: var(--toast-bg); color: var(--toast-fg); font-size: 13.5px; font-weight: 500; line-height: 1.35; text-align: center; opacity: 0; pointer-events: none; transform: translate(-50%, 10px); transition: opacity .2s ease, transform .2s ease; }

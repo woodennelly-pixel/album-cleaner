@@ -4020,6 +4020,7 @@ public class MainActivity extends Activity {
                             JSONArray arr = new JSONArray(body);
                             String bestVer = "", bestUrl = "";
                             long bestSize = 0;
+                            String bestNotes = "", bestPublished = "";
                             for (int i = 0; i < arr.length(); i++) {
                                 JSONObject rel = arr.optJSONObject(i);
                                 if (rel == null || rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue;
@@ -4051,6 +4052,8 @@ public class MainActivity extends Activity {
                                     bestVer = ver;
                                     bestUrl = url;
                                     bestSize = chosen.optLong("size", 0);
+                                    bestNotes = rel.isNull("body") ? "" : rel.optString("body", "");
+                                    bestPublished = rel.isNull("published_at") ? "" : rel.optString("published_at", "");
                                 }
                             }
                             if (bestVer.isEmpty()) {
@@ -4064,6 +4067,8 @@ public class MainActivity extends Activity {
                             res.put("ok", true);
                             res.put("available", available);
                             res.put("latest", bestVer);
+                            res.put("notes", bestNotes.length() > 4000 ? bestNotes.substring(0, 4000) : bestNotes);
+                            res.put("published", bestPublished);
                             if (available) {
                                 res.put("version", bestVer);
                                 res.put("size", bestSize);

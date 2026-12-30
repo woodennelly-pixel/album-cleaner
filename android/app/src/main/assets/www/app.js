@@ -5,8 +5,6 @@
   var LS_HINT = 'albumclean_hint_v1';
   var LS_THEME = 'albumclean_theme_v1';
   var LS_SYSTRASH_HELP = 'albumclean_systrash_help_v1';
-  var LS_UPDATE_AUTO = 'albumclean_update_auto_v1';
-  var LS_UPDATE_SKIP = 'albumclean_update_skip_v1';
   var LARGE = 50 * 1024 * 1024;
 
   var S = {
@@ -52,7 +50,7 @@
     liveCache: {},
     liveErrFor: null,
     theme: 'system',
-    update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false }
+    update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' }
   };
 
   var THRESH = 100;
@@ -2403,23 +2401,60 @@ function cardThumbUrl(a) {
     var hints = document.querySelectorAll('[data-update-msg]');
     for (i = 0; i < hints.length; i++) hints[i].textContent = updateHintText();
   }
-  function offerUpdate(res, cancelFn) {
+  function releaseDateText(raw) {
+    var m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw || ''));
+    return m ? m[1] : '';
+  }
+  function releaseInlineFormat(s) {
+    return String(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '$1');
+  }
+  function releaseNotesHtml(raw) {
+    var txt = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n');
+    if (txt.length > 4000) txt = txt.slice(0, 4000);
+    txt = txt.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+    var lines = txt.split('\n'), html = '', inList = false;
+    function closeList() { if (inList) { html += '</ul>'; inList = false; } }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/\s+$/, '').replace(/^\s+/, '');
+      if (!line) { closeList(); continue; }
+      var mh = /^#{1,6}\s*(.+)$/.exec(line);
+      if (mh) { closeList(); html += '<div class="ud-nh">' + releaseInlineFormat(esc(mh[1])) + '</div>'; continue; }
+      var mb = /^[-*•·]\s+(.+)$/.exec(line);
+      if (mb) { if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + releaseInlineFormat(esc(mb[1])) + '</li>'; continue; }
+      closeList();
+      html += '<p>' + releaseInlineFormat(esc(line)) + '</p>';
+    }
+    closeList();
+    if (!html) html = '<p>修复已知问题，提升稳定性与使用体验。</p>';
+    return html;
+  }
+  function offerUpdate(res) {
     var ver = res && res.version ? String(res.version) : '';
-    if (!ver) return;
-    var sizeTxt = (res && +res.size > 0) ? '安装包约 ' + fmtSize(+res.size) + '。' : '';
-    confirmBox('发现新版本 v' + ver,
-      '当前版本 v' + getAppVersion() + '，最新版本 v' + ver + '。' + sizeTxt + '更新不会删除照片、待删箱内容或整理记录。下载完成后会打开系统安装界面，请点击“安装”。',
-      '下载并更新',
-      function () { startUpdateDownload(); },
-      'update',
-      cancelFn);
+    if (!ver || !$('updateDialog')) return;
+    var meta = 'v' + ver;
+    var dt = releaseDateText(res.published);
+    if (dt) meta += ' · ' + dt;
+    $('udMeta').textContent = meta;
+    $('udNotes').innerHTML = releaseNotesHtml(res.notes);
+    $('updateDialog').classList.remove('hidden');
+    syncBack();
+  }
+  function closeUpdateDialog() {
+    var d = $('updateDialog');
+    if (!d || d.classList.contains('hidden')) return;
+    d.classList.add('hidden');
+    syncBack();
+  }
+  function onUpdateDialogDownload() {
+    closeUpdateDialog();
+    startUpdateDownload();
   }
   function onUpdateCheckClick() {
     var u = S.update;
     if (u.checking || u.downloading) { toast(u.checking ? '正在检查更新，请稍候' : '更新正在进行中，请稍候'); return; }
     haptic(6);
     if (u.state === 'permission' || u.state === 'installing') { startUpdateDownload(); return; }
-    if (u.available && u.version) { offerUpdate({ version: u.version, size: u.size }); return; }
+    if (u.available && u.version) { offerUpdate({ version: u.version, size: u.size, notes: u.notes, published: u.published }); return; }
     checkForUpdate(true);
   }
   function checkForUpdate(manual) {
@@ -2480,6 +2515,8 @@ function cardThumbUrl(a) {
       return;
     }
     u.current = res.current ? String(res.current) : getAppVersion();
+    u.notes = res.notes ? String(res.notes) : '';
+    u.published = res.published ? String(res.published) : '';
     if (res.available && res.version) {
       u.available = true;
       u.version = String(res.version);
@@ -2487,16 +2524,13 @@ function cardThumbUrl(a) {
       u.state = 'available';
       u.message = '';
       syncUpdateUI();
-      var skip = '';
-      try { skip = localStorage.getItem(LS_UPDATE_SKIP) || ''; } catch (e) {}
-      if (!manual && skip === u.version) return;
-      offerUpdate(res, function () {
-        try { localStorage.setItem(LS_UPDATE_SKIP, u.version); } catch (e) {}
-      });
+      offerUpdate({ version: u.version, size: u.size, notes: u.notes, published: u.published });
     } else {
       u.available = false;
       u.version = '';
       u.size = 0;
+      u.notes = '';
+      u.published = '';
       u.state = 'uptodate';
       u.message = '当前已是最新版本';
       syncUpdateUI();
@@ -2553,9 +2587,6 @@ function cardThumbUrl(a) {
     try {
       if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') return;
       if (S.update.checking || S.update.downloading) return;
-      var last = parseInt(localStorage.getItem(LS_UPDATE_AUTO) || '0', 10) || 0;
-      if (Date.now() - last < 24 * 3600 * 1000) return;
-      localStorage.setItem(LS_UPDATE_AUTO, String(Date.now()));
       checkForUpdate(false);
     } catch (e) {}
   }
@@ -3384,13 +3415,15 @@ function cardThumbUrl(a) {
       sheetVisible('monthSheet') ||
       sheetVisible('filterSheet') ||
       sheetVisible('infoSheet') ||
-      !$('confirm').classList.contains('hidden');
+      !$('confirm').classList.contains('hidden') ||
+      !$('updateDialog').classList.contains('hidden');
     var need = overlay || S.screen !== 'home';
     try { window.bridge.setBackIntercept(!!need); } catch (e) {}
   }
 
   window.handleBack = function () {
     if (window.bridge && window.bridge.closeVideoIfOpen && window.bridge.closeVideoIfOpen()) return;
+    if (!$('updateDialog').classList.contains('hidden')) { closeUpdateDialog(); return; }
     if (!$('confirm').classList.contains('hidden')) { closeConfirm(); return; }
     if (!$('preview').classList.contains('hidden')) { closePreview(); return; }
     if (sheetVisible('albumSheet')) { closeAlbumSheet(); return; }
@@ -7790,12 +7823,14 @@ function cardThumbUrl(a) {
       sheetVisible('albumSheet') || sheetVisible('monthSheet') || sheetVisible('filterSheet') ||
       sheetVisible('infoSheet') || sheetVisible('themeSheet') || sheetVisible('orderSheet') ||
       sheetVisible('locSheet') || sheetVisible('textSheet') ||
-      !$('confirm').classList.contains('hidden');
+      !$('confirm').classList.contains('hidden') ||
+      !$('updateDialog').classList.contains('hidden');
     var need = overlay || S.screen !== 'home';
     try { window.bridge.setBackIntercept(!!need); } catch (e) {}
   }
   window.handleBack = function () {
     if (window.bridge && window.bridge.closeVideoIfOpen && window.bridge.closeVideoIfOpen()) return;
+    if (!$('updateDialog').classList.contains('hidden')) { closeUpdateDialog(); return; }
     if (!$('confirm').classList.contains('hidden')) { closeConfirm(); return; }
     if (!$('preview').classList.contains('hidden')) { closePreview(); return; }
     if (sheetVisible('albumSheet')) { closeAlbumSheet(); return; }
@@ -7971,6 +8006,8 @@ function cardThumbUrl(a) {
     el = $('textSheet'); if (el) el.addEventListener('click', onTextSheetClick);
     el = $('confirmCancel'); if (el) el.addEventListener('click', closeConfirm);
     el = $('confirmOk'); if (el) el.addEventListener('click', onConfirmOk);
+    el = $('udDownload'); if (el) el.addEventListener('click', onUpdateDialogDownload);
+    el = $('udLater'); if (el) el.addEventListener('click', closeUpdateDialog);
     el = $('cardLayer'); if (el) el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     // generic backdrops
     var backdrops = document.querySelectorAll('[data-close]');

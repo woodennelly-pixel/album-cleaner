@@ -343,6 +343,23 @@
   </div>
 </div>
 
+<div id="updateDialog" class="hidden" role="dialog" aria-modal="true" aria-labelledby="udTitle">
+  <div class="ud-card">
+    <span class="ud-badge">新版本</span>
+    <div class="ud-head">
+      <h2 class="ud-title" id="udTitle">发现新版本</h2>
+      <div class="ud-meta" id="udMeta"></div>
+    </div>
+    <div class="ud-notes-wrap" id="udNotesWrap">
+      <div class="ud-notes" id="udNotes"></div>
+    </div>
+    <div class="ud-actions">
+      <button class="btn ud-download" id="udDownload" type="button">下载并更新</button>
+      <button class="btn ud-later" id="udLater" type="button">知道了</button>
+    </div>
+  </div>
+</div>
+
 <div id="loading" class="hidden"><div class="spinner"></div><span>正在读取相册…</span></div>
 <div id="busy" class="hidden"><div class="spinner"></div><span id="busyMsg">处理中…</span></div>
 <div id="toast"></div>
