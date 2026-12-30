@@ -73,13 +73,6 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
-import com.google.android.gms.tasks.Task;
-import com.google.android.gms.tasks.Tasks;
-import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.Text;
-import com.google.mlkit.vision.text.TextRecognition;
-import com.google.mlkit.vision.text.TextRecognizer;
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -106,7 +99,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -159,10 +151,6 @@ public class MainActivity extends Activity {
     private volatile boolean deepRunning = false;
     private volatile boolean deepCancel = false;
     private volatile int deepTask = 0;
-    private final Object ocrLock = new Object();
-    private volatile boolean ocrRunning = false;
-    private volatile boolean ocrCancel = false;
-    private volatile int ocrTask = 0;
     private final Object dupLock = new Object();
     private volatile boolean dupRunning = false;
     private volatile boolean dupCancel = false;
@@ -2415,74 +2403,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- local OCR for screenshots ----------
-
-    private void startOcr(final String idsJson, final int taskId) {
-        synchronized (ocrLock) {
-            ocrCancel = true;
-            if (taskId > ocrTask) ocrTask = taskId;
-            ocrRunning = true;
-            ocrCancel = false;
-        }
-        new Thread(new Runnable() {
-            @Override public void run() {
-                JSONObject out = new JSONObject();
-                String err = "";
-                TextRecognizer recognizer = null;
-                try {
-                    JSONArray ids = new JSONArray(idsJson == null ? "[]" : idsJson);
-                    int total = ids.length();
-                    recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
-                    for (int i = 0; i < total; i++) {
-                        synchronized (ocrLock) { if (ocrTask != taskId || ocrCancel) break; }
-                        long uid = ids.optLong(i, 0);
-                        if (uid == 0 || (uid & 1L) == 1L) continue;
-                        Uri uri = uriFor(uid);
-                        if (uri == null) continue;
-                        Bitmap bm = null;
-                        try {
-                            bm = getContentResolver().loadThumbnail(uri, new Size(1400, 1400), null);
-                            if (bm == null) continue;
-                            bm = toSoftware(bm);
-                            if (bm == null) continue;
-                            if (bm.hasAlpha()) bm = flatten(bm);
-                            InputImage image = InputImage.fromBitmap(bm, 0);
-                            Task<Text> task = recognizer.process(image);
-                            Text text = Tasks.await(task, 20, TimeUnit.SECONDS);
-                            String content = text != null ? text.getText() : "";
-                            if (content == null) content = "";
-                            content = content.replace('\u0000', ' ').trim();
-                            if (content.length() > 2500) content = content.substring(0, 2500);
-                            try { out.put(Long.toString(uid), content); } catch (Throwable ignored) {}
-                        } catch (Throwable itemErr) {
-                            Log.w(TAG, "ocr item failed " + uid, itemErr);
-                            err = itemErr.getMessage() == null ? "OCR 识别失败" : itemErr.getMessage();
-                            break;
-                        } finally {
-                            try { if (bm != null) bm.recycle(); } catch (Throwable ignored) {}
-                        }
-                        notifyOcrProgress(i + 1, total, taskId);
-                    }
-                } catch (Throwable e) {
-                    Log.w(TAG, "ocr failed", e);
-                    err = e.getMessage() == null ? "OCR 初始化失败" : e.getMessage();
-                } finally {
-                    if (recognizer != null) { try { recognizer.close(); } catch (Throwable ignored) {} }
-                }
-                boolean canceled;
-                synchronized (ocrLock) { canceled = ocrTask != taskId || ocrCancel; if (ocrTask == taskId) ocrRunning = false; }
-                if (canceled) return;
-                final String js = "window.onOcrDone && window.onOcrDone(" + JSONObject.quote(out.toString()) + "," + taskId + "," + JSONObject.quote(err) + ")";
-                webView.post(new Runnable() { @Override public void run() { try { webView.evaluateJavascript(js, null); } catch (Throwable ignored) {} } });
-            }
-        }, "OcrScan").start();
-    }
-
-    private void notifyOcrProgress(final int done, final int total, final int taskId) {
-        final String js = "window.onOcrProgress && window.onOcrProgress(" + done + "," + total + "," + taskId + ")";
-        webView.post(new Runnable() { @Override public void run() { try { webView.evaluateJavascript(js, null); } catch (Throwable ignored) {} } });
-    }
-
     private void saveHashCache(File file, JSONObject cache, boolean write) {
         if (!write) return;
         try {
@@ -3424,17 +3344,6 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void cancelDuplicates() {
             synchronized (dupLock) { dupCancel = true; dupTask++; }
-        }
-
-        @JavascriptInterface
-        public void ocrImages(String idsJson, int taskId) {
-            if (idsJson == null) return;
-            startOcr(idsJson, taskId);
-        }
-
-        @JavascriptInterface
-        public void cancelOcr() {
-            synchronized (ocrLock) { ocrCancel = true; ocrTask++; }
         }
 
         @JavascriptInterface

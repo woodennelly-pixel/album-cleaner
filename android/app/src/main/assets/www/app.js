@@ -3501,7 +3501,7 @@ function cardThumbUrl(a) {
   var LS_LOC = 'albumclean_loc_cache_v2';
   var LS_HINT_N = 'albumclean_hint_count_v1';
   var V16_DEF = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline' };
-  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30, ocrOn: true };
+  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30 };
   S.bp = null;
   S.simTask = 0;
   S.simWorker = null;
@@ -3538,7 +3538,6 @@ function cardThumbUrl(a) {
       };
       S.prefs.protectedDirs = Array.isArray(o.protectedDirs) ? o.protectedDirs.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 60) : [];
       S.prefs.recentDays = (o.recentDays === 0 || o.recentDays === 7 || o.recentDays === 14 || o.recentDays === 30 || o.recentDays === 90) ? o.recentDays : 30;
-      S.prefs.ocrOn = o.ocrOn !== false;
     } catch (e) {}
   }
   function savePrefs() {
@@ -7673,18 +7672,15 @@ function cardThumbUrl(a) {
 
   // ---------- deep clean (stage 3) ----------
   var LS_DEEP_META = 'albumclean.deepmeta.v1';
-  var LS_DEEP_OCR = 'albumclean.deepocr.v1';
   var DEEP_LARGE = 50 * 1024 * 1024;
   var DEEP_REC_OLD_MS = 180 * 86400000;
-  var DEEP_OCR_CAP = 2500;
   S.deep = {
     view: 'home', scroll: 0, status: 'idle', scanned: false, ready: false,
     rows: {}, rowsVersion: 0, scanSeq: 0, scanDone: 0, scanTotal: 0,
     groupsStatus: 'idle', groupsVersion: 0, groupsRaw: null, simList: [], worker: null,
     groupDone: 0, groupTotal: 0, _simMap: {},
     exact: { status: 'idle', list: [], raw: [], done: 0, total: 0, autoStarted: false, candidates: [], capped: false, cappedCount: 0, err: '', seq: 0 },
-    ocr: { status: 'idle', done: 0, total: 0, err: '', seq: 0 },
-    ocrTexts: {}, picks: { sim: {}, exact: {}, low: {}, shot: {}, video: {}, large: {} },
+    picks: { sim: {}, exact: {}, low: {}, shot: {}, video: {}, large: {} },
     derived: { low: [], shot: [], video: [], large: [] },
     cats: { dup: { ids: [], size: 0, groups: 0 }, low: { ids: [], size: 0 }, shot: { ids: [], size: 0 }, video: { ids: [], size: 0 }, large: { ids: [], size: 0, count: 0 } },
     viewState: {
@@ -7707,19 +7703,7 @@ function cardThumbUrl(a) {
         S.deep.estimateBytes = +m.bytes || 0;
       }
     } catch (e) {}
-    try {
-      var o = JSON.parse(localStorage.getItem(LS_DEEP_OCR) || '{}');
-      if (o && typeof o === 'object') {
-        var out = {}, n = 0;
-        for (var k in o) {
-          if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
-          if (n >= DEEP_OCR_CAP) break;
-          out[k] = String(o[k] == null ? '' : o[k]).slice(0, 2500);
-          n++;
-        }
-        S.deep.ocrTexts = out;
-      }
-    } catch (e) {}
+    try { localStorage.removeItem('albumclean.deepocr.v1'); } catch (e) {}
   })();
 
   function deepHasBridge(name) {
@@ -7736,18 +7720,6 @@ function cardThumbUrl(a) {
         lastScan: S.deep.lastScan || 0,
         bytes: S.deep.estimateBytes || 0
       }));
-    } catch (e) {}
-  }
-  function deepSaveOcr() {
-    try {
-      var o = {}, n = 0;
-      for (var k in S.deep.ocrTexts) {
-        if (!Object.prototype.hasOwnProperty.call(S.deep.ocrTexts, k)) continue;
-        if (n >= DEEP_OCR_CAP) break;
-        o[k] = String(S.deep.ocrTexts[k] == null ? '' : S.deep.ocrTexts[k]).slice(0, 2500);
-        n++;
-      }
-      localStorage.setItem(LS_DEEP_OCR, JSON.stringify(o));
     } catch (e) {}
   }
   function deepSigFor(a) { return String(a.id) + '|' + (a.s || 0) + '|' + (a.d || 0); }
@@ -7849,7 +7821,6 @@ function cardThumbUrl(a) {
     if (kind === 'scan') { done = S.deep.scanDone || 0; total = S.deep.scanTotal || 0; active = S.deep.status === 'scanning'; }
     else if (kind === 'group') { done = S.deep.groupDone || 0; total = S.deep.groupTotal || 0; active = S.deep.groupsStatus === 'grouping'; }
     else if (kind === 'exact') { done = S.deep.exact.done || 0; total = S.deep.exact.total || 0; active = S.deep.exact.status === 'verifying'; }
-    else if (kind === 'ocr') { done = S.deep.ocr.done || 0; total = S.deep.ocr.total || 0; active = S.deep.ocr.status === 'running'; }
     var pct = total > 0 ? Math.max(0, Math.min(100, Math.floor(done * 100 / total))) : (active ? 2 : 0);
     var fills = document.querySelectorAll('[data-deep-prog-fill="' + kind + '"]');
     for (var i = 0; i < fills.length; i++) fills[i].style.width = pct + '%';
@@ -7863,7 +7834,6 @@ function cardThumbUrl(a) {
     if (kind === 'scan') { done = S.deep.scanDone || 0; total = S.deep.scanTotal || 0; }
     else if (kind === 'group') { done = S.deep.groupDone || 0; total = S.deep.groupTotal || 0; }
     else if (kind === 'exact') { done = S.deep.exact.done || 0; total = S.deep.exact.total || 0; }
-    else if (kind === 'ocr') { done = S.deep.ocr.done || 0; total = S.deep.ocr.total || 0; }
     var pct = total > 0 ? Math.max(0, Math.min(100, Math.floor(done * 100 / total))) : 0;
     return '<div class="deep-progress-card">' +
       '<div class="deep-progress-title">' + esc(title) + '</div>' +
@@ -8317,48 +8287,11 @@ function cardThumbUrl(a) {
     }
     ex.list = exList; S.deep._exactMap = exMap;
   }
-  function deepClassifyShot(text) {
-    var t = String(text || '');
-    if (!t.trim()) return 'none';
-    if (/二维码|付款码|收款码|条形码|条码|验证码|取件码|核销码|乘车码|健康码/.test(t)) return 'code';
-    if (/银行卡|信用卡|身份证|护照|户口|社保|医保|公积金|合同|发票|转账|收据|账单|贷款|余额|保险|收付款|银行|存款|理财/.test(t)) return 'finance';
-    if (/微信|wechat|聊天|短信|消息|QQ|群聊|对话|好友|朋友圈|微博私信/.test(t)) return 'chat';
-    if (/订单|物流|快递|运单|发货|签收|菜鸟|淘宝|京东|拼多多|美团|外卖|退款|售后/.test(t)) return 'order';
-    if (/地图|导航|航班|机票|酒店|行程|车票|高铁|火车|登机|打车|滴滴|路线|景点|门票|预约/.test(t)) return 'travel';
-    if (/https?:\/\/|www\.|知乎|微博|新闻|头条|百科|浏览器|网页|公众号|文章/.test(t)) return 'web';
-    if (/会议|日程|文档|课程|考试|笔记|待办|课件|作业|培训|工作表|ppt|excel|word|pdf/i.test(t)) return 'work';
-    return 'other';
-  }
-  function deepShotCatLabel(key) {
-    var m = { all: '全部', expired: '过期提示', code: '码类', finance: '证件与金融', chat: '聊天与社交', order: '订单物流', travel: '地图出行', web: '网页资讯', work: '工作学习', other: '其他', none: '未识别文字' };
-    return m[key] || '其他';
-  }
   function deepShotInfo(a, now) {
-    var ocrOn = S.prefs.ocrOn !== false;
-    var key = String(a.id);
-    var recognized = Object.prototype.hasOwnProperty.call(S.deep.ocrTexts, key);
-    var raw = recognized ? String(S.deep.ocrTexts[key] || '') : '';
-    if (!ocrOn) return { id: a.id, text: '', rawText: raw, recognized: recognized, hasText: false, cat: 'none', exp: '', suggest: false, ocrOff: true };
-    var text = ocrOn ? raw : '';
-    var hasText = !!text.trim();
-    var cat = hasText ? deepClassifyShot(text) : 'none';
     var age = now - (a.d || now);
     if (age < 0) age = 0;
-    var exp = '', suggest = false;
-    var DAY = 86400000;
-    if (hasText) {
-      if (cat === 'code') {
-        if (/验证码/.test(text)) { if (age > DAY) { exp = '验证码已过 1 天'; suggest = true; } }
-        else if (age > 3 * DAY) { exp = '码类已过 3 天'; suggest = true; }
-      } else if (cat === 'finance') {
-        if (age > 30 * DAY) { exp = '证件/金融信息超过 30 天'; suggest = false; }
-      } else if (cat === 'order' || cat === 'travel') {
-        if (age > 30 * DAY) { exp = (cat === 'order' ? '订单物流' : '出行信息') + '已过 30 天'; suggest = true; }
-      } else if (age > 365 * DAY) { exp = '旧截图超过 1 年'; suggest = true; }
-    } else if (age > 365 * DAY) {
-      exp = '旧截图超过 1 年'; suggest = true;
-    }
-    return { id: a.id, text: text, rawText: raw, recognized: recognized, hasText: hasText, cat: cat, exp: exp, suggest: suggest };
+    var old = age > 365 * 86400000;
+    return { id: a.id, exp: old ? '旧截图超过 1 年' : '', suggest: old };
   }
   function deepIsRecordingVideo(a) {
     var s = String(a.n || '') + ' ' + String(a.b || '');
@@ -8402,7 +8335,6 @@ function cardThumbUrl(a) {
     var scope = deepScopeAssets(), now = Date.now();
     var low = [], shot = [], video = [], large = [];
     var sens = S.prefs.deepSens || 'standard';
-    var ocrOn = S.prefs.ocrOn !== false;
     for (var i = 0; i < scope.length; i++) {
       var a = scope[i];
       if ((a.s || 0) >= DEEP_LARGE) large.push(a);
@@ -8441,7 +8373,7 @@ function cardThumbUrl(a) {
       return ((ay3 && ay3.s) || 0) - ((ax3 && ax3.s) || 0);
     });
     large.sort(function (a1, a2) { return (a2.s || 0) - (a1.s || 0); });
-    S.deep.derived = { low: low, shot: shot, video: video, large: large, ocrOn: ocrOn };
+    S.deep.derived = { low: low, shot: shot, video: video, large: large };
   }
   function deepGroupConfLabel(g) { return g ? (g.exact ? '内容相同' : g.confLabel) : ''; }
   function deepSelectSet() { return { dup: {}, low: {}, shot: {}, video: {} }; }
@@ -8449,7 +8381,7 @@ function cardThumbUrl(a) {
     if (!S.deep.ready) {
       S.deep.simList = []; S.deep._simMap = {};
       S.deep.exact.list = []; S.deep._exactMap = {};
-      S.deep.derived = { low: [], shot: [], video: [], large: [], ocrOn: S.prefs.ocrOn !== false };
+      S.deep.derived = { low: [], shot: [], video: [], large: [] };
       S.deep.cats = {
         dup: { ids: [], size: 0, groups: 0 },
         low: { ids: [], size: 0 }, shot: { ids: [], size: 0 },
@@ -8597,15 +8529,6 @@ function cardThumbUrl(a) {
     }
     return out;
   }
-  function deepShotNeededIds() {
-    var out = [], d = S.deep.derived.shot || [];
-    for (var i = 0; i < d.length; i++) {
-      var a = S.byId[d[i].id];
-      if (!a || S.deep.ocrTexts[String(d[i].id)] != null) continue;
-      out.push(d[i].id);
-    }
-    return out;
-  }
   function deepAssetRow(a, key, opts) {
     opts = opts || {};
     var sel = !!opts.sel, locked = !!opts.locked, badges = opts.badges || [];
@@ -8672,7 +8595,7 @@ function cardThumbUrl(a) {
     var rows = [
       { go: 'dup', ic: 'similar', name: '重复与相似', sub: '内容相同与连拍相似', size: cats.dup && cats.dup.size, count: (cats.dup && cats.dup.groups ? fmtNum(cats.dup.groups) + ' 组' : '') },
       { go: 'low', ic: 'photos', name: '低质量照片', sub: '模糊、过暗、过曝与误拍', size: cats.low && cats.low.size, count: (cats.low && cats.low.ids ? fmtNum(cats.low.ids.length) + ' 张' : '') },
-      { go: 'shot', ic: 'screenshot', name: '截图整理', sub: '文字识别、分类与过期提示', size: cats.shot && cats.shot.size, count: (cats.shot && cats.shot.ids ? fmtNum(cats.shot.ids.length) + ' 张' : '') },
+      { go: 'shot', ic: 'screenshot', name: '截图整理', sub: '旧截图标注与手动挑选', size: cats.shot && cats.shot.size, count: (cats.shot && cats.shot.ids ? fmtNum(cats.shot.ids.length) + ' 张' : '') },
       { go: 'video', ic: 'video', name: '视频与录屏', sub: '旧录屏与相似视频片段', size: cats.video && cats.video.size, count: (cats.video && cats.video.ids ? fmtNum(cats.video.ids.length) + ' 个' : '') },
       { go: 'large', ic: 'large', name: '大文件', sub: '50 MB 及以上，需自行挑选', size: cats.large && cats.large.size, count: (cats.large && cats.large.count ? fmtNum(cats.large.count) + ' 个' : '') }
     ];
@@ -8839,97 +8762,28 @@ function cardThumbUrl(a) {
   }
   function deepShotHtml() {
     var vs = S.deep.viewState.shot, all = S.deep.derived.shot || [];
-    var ocrOn = S.prefs.ocrOn !== false, permNone = S.perm === 'none', searchable = ocrOn && !permNone;
-    var ocr = S.deep.ocr, q = String(vs.q || '').trim(), cat = vs.cat || 'all';
-    var needed = deepShotNeededIds();
-    var recognized = 0;
-    for (var n = 0; n < all.length; n++) if (S.deep.ocrTexts[String(all[n].id)] != null) recognized++;
-    var html = '<div class="deep-intro">截图在本机识别文字后分类与提示过期；识别可关闭、索引可清空，撤权后不可搜索。</div>';
-    if (!ocrOn) {
-      html += '<div class="deep-tools"><span class="deep-tools-note">识别已关闭，分类、过期提示与全文搜索暂不可用。</span><button type="button" class="btn tiny" data-deep-go="settings">去开启</button></div>';
-    } else if (permNone) {
-      html += '<div class="deep-tools"><span class="deep-tools-note">未授权访问相册，无法识别或搜索截图。</span></div>';
-    } else if (ocr.status === 'running') {
-      html += deepProgressCard('ocr', '正在识别截图文字', '本机离线识别，可随时取消') +
-        '<div class="deep-tools"><span class="deep-tools-note">可先搜索已识别的截图</span><button type="button" class="btn small" data-deep-action="cancel-ocr">暂停识别</button></div>';
-    } else {
-      html += '<div class="deep-tools"><span class="deep-tools-note">已识别 ' + fmtNum(recognized) + ' / ' + fmtNum(all.length) + ' 张截图</span>';
-      if (ocrOn && !permNone && needed.length) html += '<button type="button" class="btn tiny primary" data-deep-action="start-ocr">识别截图文字 ' + fmtNum(needed.length) + '</button>';
-      else if (ocrOn && !permNone && recognized) html += '<button type="button" class="btn tiny" data-deep-action="start-ocr" data-force="1">重新识别</button>';
-      if (deepLen(S.deep.ocrTexts)) html += '<button type="button" class="btn tiny" data-deep-action="clear-ocr">清空索引</button>';
-      html += '</div>';
-    }
-    if (ocrOn && !permNone) {
-      html += '<div class="deep-search"><span>' + icon('search') + '</span><input id="deepShotQ" type="search" inputmode="search" autocomplete="off" placeholder="搜索截图里的文字" value="' + esc(vs.q || '') + '"></div>';
-    }
-    if (!ocrOn) {
-      var offLimit = vs.limit || 80, offShow = all.slice(0, offLimit);
-      if (!offShow.length) return html + '<div class="deep-empty"><div class="deep-empty-ico">' + icon('screenshot') + '</div><b>没有截图</b></div>';
-      html += '<div class="deep-list">';
-      for (var oi = 0; oi < offShow.length; oi++) {
-        var oa = S.byId[offShow[oi].id]; if (!oa) continue;
-        html += deepAssetRow(oa, 'shot', {
-          sel: false, locked: !!deepProtectionRank(oa),
-          meta: fmtDate(oa.d) + ' · ' + fmtSize(oa.s), badges: [], preview: true
-        });
-      }
-      html += '</div>';
-      if (all.length > offShow.length) html += '<button type="button" class="btn block small deep-more" data-deep-action="more" data-key="shot">显示更多（还有 ' + fmtNum(all.length - offShow.length) + ' 张）</button>';
-      return html;
-    }
-    var base = [];
-    for (var i = 0; i < all.length; i++) {
-      var si = all[i];
-      if (q && searchable && String(si.text || '').toLowerCase().indexOf(q.toLowerCase()) < 0) continue;
-      base.push(si);
-    }
-    var counts = { all: base.length, expired: 0, code: 0, finance: 0, chat: 0, order: 0, travel: 0, web: 0, work: 0, other: 0, none: 0 };
-    for (i = 0; i < base.length; i++) {
-      if (base[i].exp) counts.expired++;
-      if (counts[base[i].cat] != null) counts[base[i].cat]++;
-    }
-    var cats = ['all', 'expired', 'code', 'finance', 'chat', 'order', 'travel', 'web', 'work', 'other', 'none'];
-    html += '<div class="deep-chips">';
-    for (i = 0; i < cats.length; i++) {
-      var ck = cats[i], cnt = counts[ck];
-      if (ck !== 'all' && ck !== cat && !cnt) continue;
-      var label = ck === 'all' ? '全部' : (ck === 'expired' ? '过期提示' : deepShotCatLabel(ck));
-      html += deepLowerChip(label, ck, cnt, cat === ck, 'set-filter', 'shot');
-    }
-    html += '</div>';
-    var list = [];
-    for (i = 0; i < base.length; i++) {
-      var s2 = base[i], ok = false;
-      if (cat === 'all') ok = true; else if (cat === 'expired') ok = !!s2.exp; else ok = s2.cat === cat;
-      if (ok) list.push(s2);
-    }
+    var html = '<div class="deep-intro">截图按拍摄时间列出；超过 1 年的旧截图会标注建议清理，其余由你自行勾选。</div>';
+    if (!all.length) return html + '<div class="deep-empty"><div class="deep-empty-ico">' + icon('screenshot') + '</div><b>没有截图</b></div>';
     var suggested = S.deep.cats.shot ? S.deep.cats.shot.ids.length : 0;
     var pickedN = deepLen(S.deep.picks.shot || {});
-    html += '<div class="deep-tools"><span class="deep-tools-note">当前 ' + fmtNum(list.length) + ' 张</span>' +
-      '<button type="button" class="btn tiny" data-deep-action="select-page" data-key="shot">全选过期/建议 ' + fmtNum(suggested) + '</button>' +
+    html += '<div class="deep-tools"><span class="deep-tools-note">共 ' + fmtNum(all.length) + ' 张截图</span>' +
+      '<button type="button" class="btn tiny" data-deep-action="select-page" data-key="shot">全选建议 ' + fmtNum(suggested) + '</button>' +
       (pickedN ? '<button type="button" class="btn tiny" data-deep-action="clear-picks" data-key="shot">清空</button>' : '') + '</div>';
-    if (!list.length) {
-      var emptyMsg = q && searchable ? '没有匹配的截图文字' : (ocrOn && !permNone && needed.length ? '点上方按钮识别截图文字后，会显示分类与搜索结果' : '没有符合条件的截图');
-      return html + '<div class="deep-empty"><div class="deep-empty-ico">' + icon('search') + '</div><b>' + emptyMsg + '</b></div>';
-    }
-    var limit = vs.limit || 80, show = list.slice(0, limit);
+    var limit = vs.limit || 80, show = all.slice(0, limit), i;
     html += '<div class="deep-list">';
     for (i = 0; i < show.length; i++) {
-      var s3 = show[i], a = S.byId[s3.id]; if (!a) continue;
+      var sh = show[i], a = S.byId[sh.id];
+      if (!a) continue;
       var badges = [];
-      if (s3.hasText) badges.push(deepBadge(deepShotCatLabel(s3.cat), 'good'));
-      else badges.push(deepBadge(s3.recognized ? '未发现文字' : '未识别文字'));
-      if (s3.exp) badges.push(deepBadge(s3.exp, 'warn'));
-      if (s3.suggest) badges.push(deepBadge('建议清理', 'warn'));
-      var snippet = s3.hasText ? String(s3.text).replace(/\s+/g, ' ').slice(0, 80) : '';
-      var meta = (snippet ? '「' + snippet + '」 · ' : '') + fmtDate(a.d) + ' · ' + fmtSize(a.s);
+      if (sh.exp) badges.push(deepBadge(sh.exp, 'warn'));
+      if (sh.suggest) badges.push(deepBadge('建议清理', 'warn'));
       html += deepAssetRow(a, 'shot', {
         sel: !!(S.deep.picks.shot || {})[a.id], locked: !!deepProtectionRank(a),
-        meta: meta, badges: badges, preview: true
+        meta: fmtDate(a.d) + ' · ' + fmtSize(a.s), badges: badges, preview: true
       });
     }
     html += '</div>';
-    if (list.length > show.length) html += '<button type="button" class="btn block small deep-more" data-deep-action="more" data-key="shot">显示更多（还有 ' + fmtNum(list.length - show.length) + ' 张）</button>';
+    if (all.length > show.length) html += '<button type="button" class="btn block small deep-more" data-deep-action="more" data-key="shot">显示更多（还有 ' + fmtNum(all.length - show.length) + ' 张）</button>';
     return html + deepActionBar('shot');
   }
   function deepVideoHtml() {
@@ -9051,7 +8905,7 @@ function cardThumbUrl(a) {
   }
   function deepSettingsHtml() {
     var sens = S.prefs.deepSens || 'standard', cats = S.prefs.deepCats || {};
-    var ocrOn = S.prefs.ocrOn !== false, recent = +S.prefs.recentDays || 0;
+    var recent = +S.prefs.recentDays || 0;
     var dirs = S.prefs.protectedDirs || [];
     // sensitivity
     var html = '<div class="deep-set-card"><div class="deep-set-title">低质量识别</div><div class="deep-set-desc">灵敏度越高，候选越多，也更容易误判。夜景、逆光、艺术虚化建议人工复核。</div>' +
@@ -9072,13 +8926,6 @@ function cardThumbUrl(a) {
         '<button type="button" class="switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + sw[1] + '" data-deep-action="toggle-cat" data-cat="' + sw[0] + '"><i></i></button></div>';
     }
     html += '</div>';
-    // OCR
-    var ocrCount = deepLen(S.deep.ocrTexts);
-    html += '<div class="deep-set-card"><div class="deep-set-title">截图文字识别</div><div class="deep-set-desc">文字在本机识别与保存，可随时清空；关闭后不分类、不提示、不搜索。撤权后也不可搜索。</div>' +
-      '<div class="deep-switch-row"><div><b>识别截图文字</b><small>使用本机 OCR，不上传截图</small></div>' +
-      '<button type="button" class="switch' + (ocrOn ? ' on' : '') + '" role="switch" aria-checked="' + (ocrOn ? 'true' : 'false') + '" aria-label="识别截图文字" data-deep-action="toggle-ocr"><i></i></button></div>' +
-      '<div class="deep-tools"><span class="deep-tools-note">已保存文字 ' + fmtNum(ocrCount) + ' 张</span><button type="button" class="btn small' + (ocrCount ? '' : ' off') + '" data-deep-action="clear-ocr"' + (ocrCount ? '' : ' disabled') + '>清空 OCR 索引</button></div>' +
-      (S.perm === 'none' ? '<div class="deep-note left">未授权访问相册，OCR 不可用。</div>' : '') + '</div>';
     // protection
     html += '<div class="deep-set-card"><div class="deep-set-title">保护规则</div><div class="deep-set-desc">收藏、已保留、已归档、近期原片、手动保护和受保护目录不会进入建议，也不能被选择。可在此调整目录和近期范围，或在条目上取消手动保护。</div>' +
       '<div class="deep-set-label">近期原片</div><div class="deep-chips">' +
@@ -9150,7 +8997,6 @@ function cardThumbUrl(a) {
     renderDeep();
     if (S.screen === 'deep') syncBack();
     if (v === 'dup' && d.viewState.dup.tab === 'exact') deepMaybeAutoExact();
-    if (v === 'shot') deepMaybeAutoOcr();
   }
   function openDeepSettings() {
     var d = S.deep;
@@ -9177,7 +9023,6 @@ function cardThumbUrl(a) {
         d.view = d.settingsBackView || 'home'; d.scroll = 0;
         renderDeep(); syncBack();
         if (d.view === 'dup' && d.viewState.dup.tab === 'exact') deepMaybeAutoExact();
-        if (d.view === 'shot') deepMaybeAutoOcr();
       }
       return true;
     }
@@ -9378,84 +9223,7 @@ function cardThumbUrl(a) {
     haptic(12);
     toast('已移入待删箱 ' + ids.length + ' 项');
   }
-  // ---------- deep clean OCR, input, clicks, exports (stage 3) ----------
-  function startDeepOcr(force, auto) {
-    var ocr = S.deep.ocr;
-    if (S.prefs.ocrOn === false) { toast('截图文字识别已关闭'); return; }
-    if (S.perm === 'none') { toast('请先授权访问相册'); return; }
-    if (ocr.status === 'running') return;
-    if (!S.deep.ready || S.deep.status === 'scanning') { toast('请先完成深度扫描'); return; }
-    if (!deepHasBridge('ocrImages')) { toast('当前环境不支持文字识别'); return; }
-    var all = S.deep.derived.shot || [], ids = [], i;
-    if (force) {
-      for (i = 0; i < all.length; i++) ids.push(all[i].id);
-    } else {
-      ids = deepShotNeededIds();
-    }
-    if (!ids.length) { toast('没有需要识别的截图'); return; }
-    if (ids.length > DEEP_OCR_CAP) ids = ids.slice(0, DEEP_OCR_CAP);
-    var seq = deepNextSeq('ocrSeq');
-    S.deep.ocrAutoTried = true;
-    ocr.status = 'running'; ocr.seq = seq; ocr.done = 0; ocr.total = ids.length; ocr.err = '';
-    try { window.bridge.ocrImages(JSON.stringify(ids), seq); }
-    catch (e) { ocr.status = 'idle'; ocr.seq = 0; ocr.done = 0; ocr.total = 0; toast('识别启动失败'); renderDeep(); return; }
-    renderDeep();
-  }
-  function deepCancelOcr(silent) {
-    var ocr = S.deep.ocr;
-    if (ocr.status !== 'running') return;
-    try { if (deepHasBridge('cancelOcr')) window.bridge.cancelOcr(); } catch (e) {}
-    ocr.status = 'idle'; ocr.seq = 0; ocr.done = 0; ocr.total = 0;
-    if (!silent) {
-      if (S.screen === 'deep') { renderDeep(); syncBack(); }
-      toast('已暂停识别');
-    }
-  }
-  function deepMaybeAutoOcr() {
-    var d = S.deep;
-    if (d.ocrAutoTried || d.view !== 'shot' || d.viewState.review) return;
-    if (S.screen !== 'deep' || !d.ready || d.status === 'scanning') return;
-    if (S.prefs.ocrOn === false || S.perm === 'none') return;
-    if (d.ocr.status === 'running') return;
-    if (!deepShotNeededIds().length) return;
-    var allow = true;
-    try {
-      if (deepHasBridge('powerStatus')) {
-        var ps = JSON.parse(window.bridge.powerStatus() || '{}');
-        if (ps && ps.charging === false && (+ps.level) >= 0 && (+ps.level) < 50) allow = false;
-      }
-    } catch (e) {}
-    if (!allow) return;
-    startDeepOcr(false, true);
-  }
-  function deepOnOcrProgress(done, total, taskId) {
-    var ocr = S.deep.ocr;
-    if (!taskId || taskId !== ocr.seq) return;
-    ocr.status = 'running'; ocr.done = done || 0; ocr.total = total || ocr.total || 0;
-    deepSetProgressUI('ocr');
-  }
-  function deepOnOcrDone(json, taskId, err) {
-    var ocr = S.deep.ocr;
-    if (!taskId || taskId !== ocr.seq) return;
-    var added = 0, parseErr = '';
-    try {
-      var obj = JSON.parse(json || '{}') || {};
-      for (var k in obj) {
-        if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
-        S.deep.ocrTexts[String(k)] = String(obj[k] == null ? '' : obj[k]).slice(0, 2500);
-        added++;
-      }
-    } catch (e) { parseErr = '识别结果读取失败'; }
-    if (added) deepSaveOcr();
-    if (!err) err = parseErr;
-    ocr.err = err ? String(err) : '';
-    ocr.status = 'idle'; ocr.done = ocr.total; ocr.seq = 0;
-    if (S.screen === 'deep') { deepRebuildCats(); renderDeep(); syncBack(); }
-    if (S.screen === 'home') renderHome();
-    if (err && !added) toast('识别失败：' + String(err).slice(0, 60));
-    else if (err) toast('识别中断，已保存 ' + added + ' 张');
-    else toast('已识别 ' + added + ' 张截图');
-  }
+  // ---------- deep clean input, clicks, exports (stage 3) ----------
   function onDeepClick(e) {
     var t = e.target;
     if (!t || !t.closest) return;
@@ -9529,16 +9297,6 @@ function cardThumbUrl(a) {
       }
       if (act === 'toggle-protect') { deepToggleProtect(id); return; }
       if (act === 'preview') { deepOpenPreview(key, id); return; }
-      if (act === 'start-ocr') { startDeepOcr(el.getAttribute('data-force') === '1', false); return; }
-      if (act === 'cancel-ocr') { deepCancelOcr(false); return; }
-      if (act === 'clear-ocr') {
-        if (d.ocr.status === 'running') { toast('请先暂停识别'); return; }
-        if (!deepLen(d.ocrTexts)) { toast('没有已保存的识别文字'); return; }
-        confirmBox('清空 OCR 索引', '将删除已在本机保存的截图文字索引，之后可重新识别或手动保护截图。', '清空', function () {
-          S.deep.ocrTexts = {}; deepSaveOcr(); deepRebuildCats(); if (S.screen === 'deep') renderDeep(); toast('已清空 OCR 索引');
-        });
-        return;
-      }
       if (act === 'set-sens') {
         var sval = el.getAttribute('data-val');
         if (sval !== 'low' && sval !== 'standard' && sval !== 'high') return;
@@ -9551,19 +9309,6 @@ function cardThumbUrl(a) {
         if (!S.prefs.deepCats) S.prefs.deepCats = { blur: true, dark: true, bright: true, accidental: true };
         S.prefs.deepCats[cat] = !(S.prefs.deepCats[cat] !== false);
         savePrefs(); deepRebuildCats(); renderDeep();
-        return;
-      }
-      if (act === 'toggle-ocr') {
-        var on = S.prefs.ocrOn !== false;
-        if (on) {
-          S.prefs.ocrOn = false; savePrefs();
-          d.picks.shot = {};
-          if (d.ocr.status === 'running') deepCancelOcr(true);
-          deepRebuildCats(); renderDeep(); toast('已关闭截图文字识别');
-        } else {
-          S.prefs.ocrOn = true; savePrefs();
-          deepRebuildCats(); renderDeep(); toast('已开启截图文字识别');
-        }
         return;
       }
       if (act === 'set-recent') {
@@ -9620,8 +9365,6 @@ function cardThumbUrl(a) {
   window.onDeepDone = deepOnScanDone;
   window.onDupProgress = deepOnDupProgress;
   window.onDupResult = deepOnDupResult;
-  window.onOcrProgress = deepOnOcrProgress;
-  window.onOcrDone = deepOnOcrDone;
 
   window.onSimilarProgress = onSimilarProgress;
   window.onSimilarCanceled = onSimilarCanceled;
