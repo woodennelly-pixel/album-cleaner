@@ -3494,13 +3494,13 @@ function cardThumbUrl(a) {
       ids.push(a.id);
       parts.push([a.id, String(a.t || ''), String(a.n || ''), String(a.p || ''), String(a.m || ''), Math.round(+(a.s || 0)), +(a.d || 0)]);
     }
-    return { ids: ids, sig: JSON.stringify(parts), perm: S.perm };
+    return { ids: ids, sig: JSON.stringify(parts), perm: S.perm, hasCompanion: items.some(isCompanionVideo) };
   }
   function trashConfirmStillValid(snap) {
-    if (!snap || S.busy) return false;
+    if (!snap || snap.hasCompanion || S.busy) return false;
     if (S.perm === 'none' || S.perm !== snap.perm) return false;
     var cur = trashConfirmSnapshot();
-    return cur.perm === snap.perm && cur.ids.length === snap.ids.length && cur.sig === snap.sig;
+    return !cur.hasCompanion && cur.perm === snap.perm && cur.ids.length === snap.ids.length && cur.sig === snap.sig;
   }
   function invalidateTrashConfirm() {
     if (S.confirmKind === 'trash' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
@@ -5010,7 +5010,7 @@ function cardThumbUrl(a) {
     }
     var btns;
     if (isCompanionVideo(a)) {
-      // 实况附片只读预览：保留/待删/归档必须随主图一起处理，避免单独改变附片状态
+      // 附片预览只读。主图操作不会自动追加附片。
       btns = '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     } else if (S.state.trash[a.id]) {
       btns = '<button class="btn" data-pv="restore">' + icon('restore') + '<span>恢复</span></button>' +
@@ -5048,7 +5048,7 @@ function cardThumbUrl(a) {
     if (!cur) { toast('这项内容已不可访问'); closePreview(); return; }
     a = cur;
     if (isCompanionVideo(a) && act !== 'open') {
-      toast('实况附片随主图一起处理');
+      toast('实况附片仅供预览');
       return;
     }
     if (act === 'open') {
@@ -6609,11 +6609,15 @@ function cardThumbUrl(a) {
       $('trashNote').classList.add('hidden');
       return;
     }
-    var vmap = trashVerifyMap(), html = '';
+    var vmap = trashVerifyMap(), html = '', companions = 0;
     for (var i = 0; i < t.items.length; i++) {
       var a = t.items[i];
       var g = vmap[String(a.id)];
       var flag = g ? (g.state === 'exists' ? '仍在原处' : g.state === 'partial' ? '部分待核实' : '待核实') : '';
+      if (isCompanionVideo(a)) {
+        companions++;
+        flag = '实况附片' + (flag ? ' · ' + flag : '');
+      }
       html += '<div class="tile" data-id="' + a.id + '">' +
         (flag ? '<span class="tile-flag">' + esc(flag) + '</span>' : '') +
         '<img draggable="false" src="' + tileThumbUrl(a) + '" alt="">' +
@@ -6622,6 +6626,12 @@ function cardThumbUrl(a) {
     }
     $('trashGrid').innerHTML = html;
     $('trashEmptyBtn').classList.remove('hidden');
+    if (companions) {
+      $('trashEmptyBtn').textContent = '请先恢复实况附片 · ' + fmtNum(companions) + ' 项';
+      $('trashNote').classList.remove('hidden');
+      $('trashNote').textContent = '移除附片可能让实况照片失去动态画面。请先点标有「实况附片」的缩略图上的「恢复」，再核对其余项目。';
+      return;
+    }
     $('trashEmptyBtn').textContent = '清空待删箱 · ' + fmtNum(t.n) + ' 项 · ' + fmtSize(t.size);
     $('trashNote').classList.remove('hidden');
     $('trashNote').textContent = '清空只向系统请求移入回收站；回收站中的项目仍占用存储，具体清除期限以系统回收站显示为准。';
@@ -6646,13 +6656,19 @@ function cardThumbUrl(a) {
     if (S.screen === 'trash') renderTrash();
     if (S.screen === 'settings') renderSettings();
     if (S.screen === 'stats') renderStats();
-    toast('已恢复到待整理');
+    toast(isCompanionVideo(S.byId[id]) ? '实况附片已移出待删箱' : '已恢复到待整理');
   }
   function emptyTrash() {
     if (S.busy) return;
     var t = trashInfo();
     if (!t.n) return;
     var snap = trashConfirmSnapshot();
+    // 旧版待删记录可能在重新索引后成为实况附片。保留原记录，阻止整批提交。
+    if (snap.hasCompanion) {
+      renderTrash();
+      toast('请先恢复标有「实况附片」的项目');
+      return;
+    }
     confirmBox('移入系统回收站？', '会请求系统把待删箱中的 ' + t.n + ' 项内容移入系统回收站。移入后仍占用存储，直到系统清除或恢复；具体以系统回收站显示为准。', '继续', function () {
       if (S.busy) return;
       if (!trashConfirmStillValid(snap)) {
