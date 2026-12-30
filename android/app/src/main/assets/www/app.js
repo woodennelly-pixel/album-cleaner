@@ -6806,10 +6806,6 @@ function cardThumbUrl(a) {
         '<span class="set-main"><b>关于本应用</b></span>' +
         '<span class="set-value">v' + esc(getAppVersion()) + '</span>' + icon('chevron', 'row-chevron') +
       '</button>' +
-      '<button class="set-row set-row-btn" type="button" data-open-contact="1">' +
-        '<span class="set-ico">' + icon('mail') + '</span>' +
-        '<span class="set-main"><b>联系作者</b><small>反馈建议 · 请作者喝奶茶</small></span>' + icon('chevron', 'row-chevron') +
-      '</button>' +
       '<button class="set-row set-row-btn" type="button" data-check-update="1">' +
         '<span class="set-ico">' + icon('restore') + '</span>' +
         '<span class="set-main"><b>检查更新</b><small data-update-msg="1">' + esc(updateHintText()) + '</small></span>' +
@@ -6992,24 +6988,48 @@ function cardThumbUrl(a) {
     box.innerHTML = '<div class="about-hero">' +
       '<img class="about-icon" src="app-icon.png" alt="遇影图标">' +
       '<h2>遇影</h2><p class="about-ver">版本 v' + esc(getAppVersion()) + '</p>' +
-      '<div class="about-art" aria-hidden="true"><img class="postcard-day" src="postcard_day.svg" alt=""><img class="postcard-night" src="postcard_night.svg" alt=""></div>' +
+      '<div class="about-actions" role="group" aria-label="联系与更新">' +
+        '<button class="about-action" type="button" data-about-action="contact" aria-label="反馈建议" title="反馈建议">' + icon('mail') + '</button>' +
+        '<button class="about-action" type="button" data-about-action="github" aria-label="GitHub 项目主页" title="GitHub 项目主页">' + icon('github') + '</button>' +
+        '<button class="about-action" type="button" data-about-action="update" aria-label="检查更新" title="检查更新">' + icon('cloud-down') + '</button>' +
+      '</div>' +
       '<p class="about-quote">每一张照片，都曾是值得按下快门的瞬间。</p>' +
       '</div>' +
       '<div class="set-card about-links">' +
       '<button class="set-row set-row-btn" type="button" data-about-open="guide"><span class="set-ico">' + icon('book') + '</span><span class="set-main"><b>使用说明</b></span>' + icon('chevron', 'row-chevron') + '</button>' +
       '<button class="set-row set-row-btn" type="button" data-about-open="privacy"><span class="set-ico">' + icon('shield') + '</span><span class="set-main"><b>隐私与数据</b></span>' + icon('chevron', 'row-chevron') + '</button>' +
       '<button class="set-row set-row-btn" type="button" data-about-open="license"><span class="set-ico">' + icon('code') + '</span><span class="set-main"><b>开源许可</b></span>' + icon('chevron', 'row-chevron') + '</button>' +
+      '<button class="set-row set-row-btn" type="button" data-open-contact="1"><span class="set-ico">' + icon('mail') + '</span><span class="set-main"><b>联系作者</b><small>反馈建议 · 鼓励一下作者</small></span>' + icon('chevron', 'row-chevron') + '</button>' +
       '</div>';
   }
   function onAboutClick(e) {
+    var a = e.target.closest('[data-about-action]');
+    if (a) {
+      var act = a.getAttribute('data-about-action');
+      if (act === 'contact') { openContactPage('about'); return; }
+      if (act === 'github') { openProjectPage(); return; }
+      if (act === 'update') { onUpdateCheckClick(); return; }
+    }
     var b = e.target.closest('[data-about-open]');
     if (b) openTextSheet(b.getAttribute('data-about-open'));
+    var c = e.target.closest('[data-open-contact]');
+    if (c) openContactPage('about');
   }
 
   // ---------- contact author page ----------
 
+  var PROJECT_URL = 'https://github.com/woodennelly-pixel/album-cleaner';
+  function openProjectPage() {
+    haptic(6);
+    if (window.bridge && typeof window.bridge.openExternalUrl === 'function') {
+      try { window.bridge.openExternalUrl(PROJECT_URL); return; } catch (e) {}
+    }
+    toast('无法打开链接，请稍后重试');
+  }
+
   var CONTACT_EMAIL = 'woodennelly@gmail.com';
-  function openContactPage() {
+  function openContactPage(from) {
+    S.contactFrom = from === 'about' ? 'about' : 'settings';
     showScreen('contact', { noPush: true });
     renderContact();
   }
@@ -7030,9 +7050,9 @@ function cardThumbUrl(a) {
       '</div>' +
       '<div class="contact-card contact-donate">' +
         '<div class="contact-head">' + icon('heart', 'contact-ico') +
-          '<div><h3>请作者喝个奶茶</h3><p>感谢你的支持</p></div>' +
+          '<div><h3>鼓励一下作者</h3><p>感谢你的支持</p></div>' +
         '</div>' +
-        '<p class="contact-text">如果遇影帮到了你，欢迎扫码请作者喝一杯奶茶。</p>' +
+        '<p class="contact-text">如果遇影帮到了你，欢迎扫码鼓励一下作者。</p>' +
         '<div class="contact-qr"><img src="alipay-qr.png" alt="作者支付宝收款二维码" width="220" height="220"></div>' +
         '<p class="contact-qr-cap">支付宝扫码</p>' +
       '</div>';
@@ -7881,7 +7901,7 @@ function cardThumbUrl(a) {
     var target;
     if (S.screen === 'stats') target = S.statsFrom === 'settings' ? 'settings' : 'home';
     else if (S.screen === 'about') target = 'settings';
-    else if (S.screen === 'contact') target = 'settings';
+    else if (S.screen === 'contact') target = S.contactFrom === 'about' ? 'about' : 'settings';
     else target = S.navStack.length ? S.navStack.pop() : 'home';
     if (S.navStack.length && S.navStack[S.navStack.length - 1] === target) S.navStack.pop();
     if (!target || target === S.screen) target = 'home';

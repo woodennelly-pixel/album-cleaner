@@ -4263,6 +4263,25 @@ public class MainActivity extends Activity {
          }
 
          @JavascriptInterface
+         public void openExternalUrl(final String url) {
+             if (url == null) return;
+             final String u = url.trim();
+             if (!u.equals("https://github.com/woodennelly-pixel/album-cleaner") && !u.equals("https://github.com/woodennelly-pixel/album-cleaner/")) return;
+             runOnUiThread(new Runnable() {
+                 @Override public void run() {
+                     try {
+                         Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                         i.addCategory(Intent.CATEGORY_BROWSABLE);
+                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                         startActivity(i);
+                     } catch (Throwable t) {
+                         Toast.makeText(MainActivity.this, "无法打开链接，请稍后重试", Toast.LENGTH_SHORT).show();
+                     }
+                 }
+             });
+         }
+
+         @JavascriptInterface
          public void haptic(int ms) {
              try {
                  if (ms <= 0) return;
