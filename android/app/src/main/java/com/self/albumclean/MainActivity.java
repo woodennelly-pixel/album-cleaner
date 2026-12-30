@@ -3,6 +3,7 @@ package com.self.albumclean;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.DownloadManager;
 import android.app.PendingIntent;
 import android.content.ContentUris;
 import android.content.ClipData;
@@ -12,8 +13,10 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.pm.Signature;
 import android.content.DialogInterface;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -112,6 +115,10 @@ public class MainActivity extends Activity {
     private static final int REQ_RESTORE = 1005;
     private static final int REQ_PURGE = 1006;
     private static final int REQ_PURGE_BATCH = 1007;
+    private static final int REQ_INSTALL_PERM = 1008;
+    private static final String UPDATE_RELEASES_API = "https://api.github.com/repos/woodennelly-pixel/album-cleaner/releases?per_page=10";
+    private static final String UPDATE_DOWNLOAD_PREFIX = "https://github.com/woodennelly-pixel/album-cleaner/releases/download/";
+    private static final String UPDATE_APK_MIME = "application/vnd.android.package-archive";
 
     private WebView webView;
     private volatile Dialog videoDialog;
@@ -150,6 +157,15 @@ public class MainActivity extends Activity {
     private PurgeSnapshot pendingPurge = null;
     private List<PurgeSnapshot> pendingBatch = null;
     private String pendingBatchToken = "";
+    private volatile boolean updateChecking = false;
+    private volatile boolean updateDownloading = false;
+    private volatile boolean updateWaitingPermission = false;
+    private volatile boolean updateInstallLaunched = false;
+    private volatile String updateVersion = "";
+    private volatile String updateApkUrl = "";
+    private volatile String updateVerifiedVersion = "";
+    private volatile long updateDownloadId = -1L;
+    private volatile File updateApkFile = null;
     private volatile String pendingMoveIds = null;
     private volatile String pendingAlbum = null;
     private volatile boolean backIntercept = false;
@@ -2330,6 +2346,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_PERM) {
+            boolean waiting = updateWaitingPermission;
+            updateWaitingPermission = false;
+            if (waiting) {
+                boolean allowed = false;
+                try { allowed = getPackageManager().canRequestPackageInstalls(); } catch (Throwable ignored) {}
+                if (allowed) {
+                    launchUpdateInstaller(updateVersion);
+                } else {
+                    notifyUpdateDownload("permission_denied", "未允许安装未知应用，无法完成更新；可稍后重新点击检查更新", updateVersion);
+                }
+            }
+            return;
+        }
         if (requestCode == REQ_TRASH) {
             final String ids = pendingTrashIds;
             final String items = pendingTrashItems;
@@ -2993,6 +3023,156 @@ public class MainActivity extends Activity {
             if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
             if (c != null) c.disconnect();
         }
+    }
+
+    private static String normalizeUpdateVersion(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        return s;
+    }
+
+    private static int[] updateVersionParts(String raw) {
+        String s = normalizeUpdateVersion(raw);
+        if (s.isEmpty() || !s.matches("\\d+(\\.\\d+)*")) return null;
+        String[] ps = s.split("\\.");
+        int[] out = new int[ps.length];
+        try {
+            for (int i = 0; i < ps.length; i++) out[i] = Integer.parseInt(ps[i]);
+        } catch (Throwable t) {
+            return null;
+        }
+        return out;
+    }
+
+    private static int compareUpdateVersions(String a, String b) {
+        int[] x = updateVersionParts(a), y = updateVersionParts(b);
+        if (x == null || y == null) return 0;
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            int xi = i < x.length ? x[i] : 0;
+            int yi = i < y.length ? y[i] : 0;
+            if (xi != yi) return xi < yi ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private String currentVersionName() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String updateDownloadReason(int reason) {
+        if (reason == DownloadManager.ERROR_INSUFFICIENT_SPACE) return "存储空间不足";
+        if (reason == DownloadManager.ERROR_DEVICE_NOT_FOUND) return "存储不可用";
+        if (reason == DownloadManager.ERROR_HTTP_DATA_ERROR) return "网络中断";
+        if (reason == DownloadManager.ERROR_UNHANDLED_HTTP_CODE) return "下载地址返回错误";
+        if (reason == DownloadManager.ERROR_FILE_ERROR) return "文件写入失败";
+        if (reason == DownloadManager.ERROR_CANNOT_RESUME) return "无法继续下载";
+        return "错误码 " + reason;
+    }
+
+    private void notifyUpdateDownload(final String state, final String message, final String version, final int percent) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("state", state == null ? "" : state);
+            o.put("message", message == null ? "" : message);
+            o.put("version", version == null ? "" : version);
+            if (percent >= 0) o.put("percent", percent);
+            final String js = "window.onUpdateDownload && window.onUpdateDownload(" + JSONObject.quote(o.toString()) + ")";
+            final WebView wv = webView;
+            if (wv == null) return;
+            wv.post(new Runnable() {
+                @Override public void run() {
+                    try { if (webView != null) webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void notifyUpdateDownload(String state, String message, String version) {
+        notifyUpdateDownload(state, message, version, -1);
+    }
+
+    private String updateSignerDigest(PackageInfo pi) {
+        try {
+            if (pi == null || pi.signingInfo == null) return "";
+            Signature[] sigs = pi.signingInfo.getApkContentsSigners();
+            if (sigs == null || sigs.length == 0) return "";
+            ArrayList<String> hexes = new ArrayList<>();
+            for (Signature sig : sigs) {
+                if (sig == null) continue;
+                byte[] md = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray());
+                StringBuilder sb = new StringBuilder();
+                for (byte b : md) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+                hexes.add(sb.toString());
+            }
+            Collections.sort(hexes);
+            return String.join(",", hexes);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String verifyUpdateApk(File apk, String expectedVersion) {
+        if (apk == null || !apk.exists() || apk.length() <= 0) return "安装包文件不存在";
+        try {
+            PackageManager pm = getPackageManager();
+            PackageInfo cur = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            PackageInfo arc = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
+            if (arc == null) return "安装包无法解析";
+            if (!getPackageName().equals(arc.packageName)) return "安装包不是本应用";
+            if (arc.getLongVersionCode() <= cur.getLongVersionCode()) return "安装包版本不高于当前版本";
+            String expected = normalizeUpdateVersion(expectedVersion);
+            if (!expected.isEmpty() && !expected.equals(normalizeUpdateVersion(arc.versionName))) return "安装包版本与更新信息不一致";
+            String a = updateSignerDigest(cur), b = updateSignerDigest(arc);
+            if (a.isEmpty() || b.isEmpty() || !a.equals(b)) return "安装包签名与当前应用不一致，无法覆盖安装";
+            return "";
+        } catch (Throwable t) {
+            return "安装包校验失败";
+        }
+    }
+
+    private void launchUpdateInstaller(final String ver) {
+        final String version = ver == null ? "" : ver;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (!getPackageManager().canRequestPackageInstalls()) {
+                        updateWaitingPermission = true;
+                        updateInstallLaunched = false;
+                        notifyUpdateDownload("permission", "请在系统设置中允许“遇影”安装未知应用，返回后将继续", version);
+                        Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                        startActivityForResult(i, REQ_INSTALL_PERM);
+                        return;
+                    }
+                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (dm == null || updateDownloadId <= 0) {
+                        notifyUpdateDownload("error", "安装包状态已失效，请重新检查更新", version);
+                        return;
+                    }
+                    Uri uri = dm.getUriForDownloadedFile(updateDownloadId);
+                    if (uri == null) {
+                        notifyUpdateDownload("error", "无法取得安装包，请重新检查更新", version);
+                        return;
+                    }
+                    Intent install = new Intent(Intent.ACTION_VIEW);
+                    install.setDataAndType(uri, UPDATE_APK_MIME);
+                    install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(install);
+                    updateWaitingPermission = false;
+                    updateInstallLaunched = true;
+                    notifyUpdateDownload("installing", "已打开系统安装界面，请点击“安装”完成更新", version);
+                } catch (Throwable t) {
+                    updateWaitingPermission = false;
+                    notifyUpdateDownload("error", "无法打开系统安装界面，请尝试手动安装", version);
+                }
+            }
+        });
     }
 
     private String reverseGeocodeBigData(double lat, double lng) {
@@ -3802,6 +3982,222 @@ public class MainActivity extends Activity {
             catch (Throwable t) { return ""; }
         }
 
+        private void notifyUpdateCheck(JSONObject res) {
+            try {
+                final String js = "window.onUpdateCheck && window.onUpdateCheck(" + JSONObject.quote(res.toString()) + ")";
+                if (webView == null) return;
+                webView.post(new Runnable() {
+                    @Override public void run() {
+                        try { if (webView != null) webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void checkUpdate(final boolean manual) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    JSONObject res = new JSONObject();
+                    try {
+                        String cur = currentVersionName();
+                        res.put("ok", false);
+                        res.put("current", cur);
+                        res.put("manual", manual);
+                        if (updateChecking) {
+                            res.put("error", "正在检查更新，请稍候");
+                            notifyUpdateCheck(res);
+                            return;
+                        }
+                        updateChecking = true;
+                        try {
+                            String body = httpGetText(UPDATE_RELEASES_API, 10000);
+                            if (body == null || body.isEmpty()) {
+                                res.put("error", "无法连接更新服务器，请检查网络后重试");
+                                notifyUpdateCheck(res);
+                                return;
+                            }
+                            JSONArray arr = new JSONArray(body);
+                            String bestVer = "", bestUrl = "";
+                            long bestSize = 0;
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject rel = arr.optJSONObject(i);
+                                if (rel == null || rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue;
+                                String tag = rel.optString("tag_name", "").trim();
+                                String ver = normalizeUpdateVersion(tag);
+                                if (updateVersionParts(ver) == null) continue;
+                                JSONArray assets = rel.optJSONArray("assets");
+                                if (assets == null) continue;
+                                JSONObject chosen = null, only = null;
+                                int apkCount = 0;
+                                String verLower = ver.toLowerCase(Locale.US);
+                                for (int j = 0; j < assets.length(); j++) {
+                                    JSONObject a = assets.optJSONObject(j);
+                                    if (a == null) continue;
+                                    String name = a.optString("name", "");
+                                    if (!name.toLowerCase(Locale.US).endsWith(".apk")) continue;
+                                    apkCount++;
+                                    only = a;
+                                    if (name.toLowerCase(Locale.US).contains("v" + verLower)) {
+                                        chosen = a;
+                                        break;
+                                    }
+                                }
+                                if (chosen == null && apkCount == 1) chosen = only;
+                                if (chosen == null) continue;
+                                String url = chosen.optString("browser_download_url", "");
+                                if (!url.startsWith(UPDATE_DOWNLOAD_PREFIX)) continue;
+                                if (bestVer.isEmpty() || compareUpdateVersions(ver, bestVer) > 0) {
+                                    bestVer = ver;
+                                    bestUrl = url;
+                                    bestSize = chosen.optLong("size", 0);
+                                }
+                            }
+                            if (bestVer.isEmpty()) {
+                                res.put("ok", true);
+                                res.put("available", false);
+                                res.put("latest", "");
+                                notifyUpdateCheck(res);
+                                return;
+                            }
+                            boolean available = compareUpdateVersions(bestVer, cur) > 0;
+                            res.put("ok", true);
+                            res.put("available", available);
+                            res.put("latest", bestVer);
+                            if (available) {
+                                res.put("version", bestVer);
+                                res.put("size", bestSize);
+                                updateVersion = bestVer;
+                                updateApkUrl = bestUrl;
+                            }
+                            notifyUpdateCheck(res);
+                        } finally {
+                            updateChecking = false;
+                        }
+                    } catch (Throwable t) {
+                        updateChecking = false;
+                        try {
+                            res.put("ok", false);
+                            res.put("error", "更新信息解析失败，请稍后重试");
+                            notifyUpdateCheck(res);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }, "UpdateCheck").start();
+        }
+
+        @JavascriptInterface
+        public void downloadUpdate() {
+            final String ver = updateVersion;
+            final String url = updateApkUrl;
+            final String cur = currentVersionName();
+            if (ver == null || ver.isEmpty() || url == null || !url.startsWith(UPDATE_DOWNLOAD_PREFIX) || compareUpdateVersions(ver, cur) <= 0) {
+                notifyUpdateDownload("error", "更新信息已失效，请重新检查更新", "");
+                return;
+            }
+            if (updateDownloading) return;
+            if (ver.equals(updateVerifiedVersion) && updateDownloadId > 0 && updateApkFile != null
+                    && updateApkFile.exists() && verifyUpdateApk(updateApkFile, ver).isEmpty()) {
+                launchUpdateInstaller(ver);
+                return;
+            }
+            updateDownloading = true;
+            updateVerifiedVersion = "";
+            updateInstallLaunched = false;
+            updateWaitingPermission = false;
+            notifyUpdateDownload("downloading", "正在下载更新…", ver, -1);
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                        if (dm == null) {
+                            notifyUpdateDownload("error", "系统下载服务不可用", ver);
+                            return;
+                        }
+                        File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        if (dir == null) dir = new File(getFilesDir(), "updates");
+                        if (!dir.exists()) dir.mkdirs();
+                        String fileName = "yuying-update-" + ver + ".apk";
+                        File outFile = new File(dir, fileName);
+                        if (outFile.exists()) outFile.delete();
+                        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                        req.setTitle("遇影 v" + ver + " 更新");
+                        req.setDescription("正在下载应用更新");
+                        req.setMimeType(UPDATE_APK_MIME);
+                        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                        req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, fileName);
+                        long id;
+                        try {
+                            id = dm.enqueue(req);
+                        } catch (Throwable t) {
+                            notifyUpdateDownload("error", "无法开始下载更新", ver);
+                            return;
+                        }
+                        updateDownloadId = id;
+                        updateApkFile = outFile;
+                        long startAt = SystemClock.uptimeMillis();
+                        int lastPct = -2;
+                        while (true) {
+                            Thread.sleep(650);
+                            DownloadManager.Query q = new DownloadManager.Query().setFilterById(id);
+                            Cursor c = null;
+                            int status = -1, reason = 0;
+                            long done = 0, total = -1;
+                            try {
+                                c = dm.query(q);
+                                if (c != null && c.moveToFirst()) {
+                                    status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                                    reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                                    done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                                    total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                                }
+                            } finally {
+                                if (c != null) c.close();
+                            }
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) break;
+                            if (status == DownloadManager.STATUS_FAILED) {
+                                try { dm.remove(id); } catch (Throwable ignored) {}
+                                updateDownloadId = -1;
+                                updateApkFile = null;
+                                notifyUpdateDownload("error", "下载失败（" + updateDownloadReason(reason) + "）", ver);
+                                return;
+                            }
+                            if (total > 0 && done >= 0) {
+                                int pct = (int) Math.min(100, Math.max(0, done * 100 / total));
+                                if (pct != lastPct) {
+                                    lastPct = pct;
+                                    notifyUpdateDownload("downloading", "正在下载更新 " + pct + "%", ver, pct);
+                                }
+                            }
+                            if (SystemClock.uptimeMillis() - startAt > 15L * 60L * 1000L) {
+                                try { dm.remove(id); } catch (Throwable ignored) {}
+                                updateDownloadId = -1;
+                                updateApkFile = null;
+                                notifyUpdateDownload("error", "下载超时，请检查网络后重试", ver);
+                                return;
+                            }
+                        }
+                        notifyUpdateDownload("verifying", "下载完成，正在校验安装包…", ver);
+                        String bad = verifyUpdateApk(outFile, ver);
+                        if (!bad.isEmpty()) {
+                            try { outFile.delete(); } catch (Throwable ignored) {}
+                            try { dm.remove(id); } catch (Throwable ignored) {}
+                            updateDownloadId = -1;
+                            updateApkFile = null;
+                            notifyUpdateDownload("error", bad, ver);
+                            return;
+                        }
+                        updateVerifiedVersion = ver;
+                        launchUpdateInstaller(ver);
+                    } catch (Throwable t) {
+                        notifyUpdateDownload("error", "更新下载失败，请稍后重试", ver);
+                    } finally {
+                        updateDownloading = false;
+                    }
+                }
+            }, "UpdateDownload").start();
+        }
+
         @JavascriptInterface
         public void setKeepAwake(final boolean on) {
             keepAwake = on;
@@ -3880,6 +4276,14 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         applyKeepAwake();
+        if (updateWaitingPermission && !updateInstallLaunched) {
+            try {
+                if (getPackageManager().canRequestPackageInstalls()) {
+                    updateWaitingPermission = false;
+                    launchUpdateInstaller(updateVersion);
+                }
+            } catch (Throwable ignored) {}
+        }
         try {
             if (webView != null) webView.post(new Runnable() { @Override public void run() { try { webView.evaluateJavascript("window.onAppResume && window.onAppResume()", null); } catch (Throwable ignored) {} } });
         } catch (Throwable ignored) {}

@@ -5,6 +5,8 @@
   var LS_HINT = 'albumclean_hint_v1';
   var LS_THEME = 'albumclean_theme_v1';
   var LS_SYSTRASH_HELP = 'albumclean_systrash_help_v1';
+  var LS_UPDATE_AUTO = 'albumclean_update_auto_v1';
+  var LS_UPDATE_SKIP = 'albumclean_update_skip_v1';
   var LARGE = 50 * 1024 * 1024;
 
   var S = {
@@ -42,13 +44,15 @@
     albumSearch: '',
     confirmFn: null,
     confirmKind: '',
+    confirmCancelFn: null,
     toastTimer: null,
     hintShown: false,
     stackEls: [],
     previewSpring: null,
     liveCache: {},
     liveErrFor: null,
-    theme: 'system'
+    theme: 'system',
+    update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false }
   };
 
   var THRESH = 100;
@@ -2368,6 +2372,194 @@ function cardThumbUrl(a) {
 
   // ---------- settings ----------
 
+  // ---------- in-app update ----------
+  function updateStatusText() {
+    var u = S.update;
+    if (u.state === 'checking') return '检查中…';
+    if (u.state === 'downloading') return (u.percent >= 0 ? '下载中 ' + u.percent + '%' : '下载中…');
+    if (u.state === 'verifying') return '校验中…';
+    if (u.state === 'permission') return '待允许安装';
+    if (u.state === 'installing') return '待系统安装';
+    if (u.state === 'available') return '可更新 v' + u.version;
+    if (u.state === 'error') return '失败';
+    if (u.state === 'uptodate') return '已是最新';
+    return '检查';
+  }
+  function updateHintText() {
+    var u = S.update;
+    if (u.state === 'checking') return '正在获取最新版本信息…';
+    if (u.state === 'downloading' || u.state === 'verifying') return u.message || '正在下载安装包…';
+    if (u.state === 'permission') return u.message || '请允许“遇影”安装应用';
+    if (u.state === 'installing') return u.message || '请在弹出的系统界面完成安装';
+    if (u.state === 'available') return (u.size ? '安装包约 ' + fmtSize(u.size) : '发现新版本') + '，点击下载更新';
+    if (u.state === 'error') return u.message || '检查失败，点击重试';
+    if (u.state === 'uptodate') return '当前已是最新版本';
+    return '从 GitHub 获取新版安装包，确认后安装';
+  }
+  function syncUpdateUI() {
+    var vals = document.querySelectorAll('[data-update-status]');
+    var i;
+    for (i = 0; i < vals.length; i++) vals[i].textContent = updateStatusText();
+    var hints = document.querySelectorAll('[data-update-msg]');
+    for (i = 0; i < hints.length; i++) hints[i].textContent = updateHintText();
+  }
+  function offerUpdate(res, cancelFn) {
+    var ver = res && res.version ? String(res.version) : '';
+    if (!ver) return;
+    var sizeTxt = (res && +res.size > 0) ? '安装包约 ' + fmtSize(+res.size) + '。' : '';
+    confirmBox('发现新版本 v' + ver,
+      '当前版本 v' + getAppVersion() + '，最新版本 v' + ver + '。' + sizeTxt + '更新不会删除照片、待删箱内容或整理记录。下载完成后会打开系统安装界面，请点击“安装”。',
+      '下载并更新',
+      function () { startUpdateDownload(); },
+      'update',
+      cancelFn);
+  }
+  function onUpdateCheckClick() {
+    var u = S.update;
+    if (u.checking || u.downloading) { toast(u.checking ? '正在检查更新，请稍候' : '更新正在进行中，请稍候'); return; }
+    haptic(6);
+    if (u.state === 'permission' || u.state === 'installing') { startUpdateDownload(); return; }
+    if (u.available && u.version) { offerUpdate({ version: u.version, size: u.size }); return; }
+    checkForUpdate(true);
+  }
+  function checkForUpdate(manual) {
+    var u = S.update;
+    if (u.checking || u.downloading) return;
+    if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') {
+      if (manual) toast('当前版本不支持应用内更新');
+      return;
+    }
+    u.checking = true;
+    u.manual = !!manual;
+    u.state = 'checking';
+    u.message = '';
+    syncUpdateUI();
+    try {
+      window.bridge.checkUpdate(!!manual);
+    } catch (e) {
+      u.checking = false;
+      u.state = 'error';
+      u.message = '检查更新失败，请稍后重试';
+      syncUpdateUI();
+      if (manual) toast(u.message);
+    }
+  }
+  function startUpdateDownload() {
+    var u = S.update;
+    if (u.downloading) return;
+    if (!window.bridge || typeof window.bridge.downloadUpdate !== 'function') {
+      toast('当前版本不支持应用内更新');
+      return;
+    }
+    u.downloading = true;
+    u.state = 'downloading';
+    u.percent = -1;
+    u.message = '正在准备下载…';
+    syncUpdateUI();
+    try {
+      window.bridge.downloadUpdate();
+    } catch (e) {
+      u.downloading = false;
+      u.state = 'error';
+      u.message = '无法开始下载更新';
+      syncUpdateUI();
+      toast(u.message);
+    }
+  }
+  window.onUpdateCheck = function (raw) {
+    var u = S.update;
+    var res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { res = null; }
+    var manual = !!u.manual;
+    u.checking = false;
+    if (!res || !res.ok) {
+      u.state = 'error';
+      u.message = (res && res.error) ? String(res.error) : '检查更新失败，请稍后重试';
+      syncUpdateUI();
+      if (manual) toast(u.message);
+      return;
+    }
+    u.current = res.current ? String(res.current) : getAppVersion();
+    if (res.available && res.version) {
+      u.available = true;
+      u.version = String(res.version);
+      u.size = +res.size || 0;
+      u.state = 'available';
+      u.message = '';
+      syncUpdateUI();
+      var skip = '';
+      try { skip = localStorage.getItem(LS_UPDATE_SKIP) || ''; } catch (e) {}
+      if (!manual && skip === u.version) return;
+      offerUpdate(res, function () {
+        try { localStorage.setItem(LS_UPDATE_SKIP, u.version); } catch (e) {}
+      });
+    } else {
+      u.available = false;
+      u.version = '';
+      u.size = 0;
+      u.state = 'uptodate';
+      u.message = '当前已是最新版本';
+      syncUpdateUI();
+      if (manual) toast('已是最新版本 v' + (u.current || getAppVersion()));
+    }
+  };
+  window.onUpdateDownload = function (raw) {
+    var u = S.update;
+    var res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { res = null; }
+    if (!res || !res.state) return;
+    var st = String(res.state);
+    if (st === 'downloading') {
+      u.downloading = true;
+      u.state = 'downloading';
+      u.percent = (typeof res.percent === 'number') ? res.percent : -1;
+      u.message = res.message || (u.percent >= 0 ? '正在下载更新 ' + u.percent + '%' : '正在下载更新…');
+      syncUpdateUI();
+      return;
+    }
+    if (st === 'verifying') {
+      u.downloading = true;
+      u.state = 'verifying';
+      u.message = res.message || '正在校验安装包…';
+      syncUpdateUI();
+      return;
+    }
+    if (st === 'permission') {
+      u.downloading = false;
+      u.state = 'permission';
+      u.message = res.message || '请在系统设置中允许“遇影”安装未知应用';
+      syncUpdateUI();
+      toast('请允许“遇影”安装应用，返回后继续');
+      return;
+    }
+    if (st === 'installing') {
+      u.downloading = false;
+      u.state = 'installing';
+      u.message = res.message || '已打开系统安装界面，请点击“安装”';
+      syncUpdateUI();
+      toast('请在系统界面点击“安装”完成更新');
+      return;
+    }
+    if (st === 'error' || st === 'permission_denied') {
+      u.downloading = false;
+      u.state = 'error';
+      u.message = res.message || '更新失败，请稍后重试';
+      syncUpdateUI();
+      toast(u.message);
+      return;
+    }
+  };
+  function maybeAutoCheckUpdate() {
+    try {
+      if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') return;
+      if (S.update.checking || S.update.downloading) return;
+      var last = parseInt(localStorage.getItem(LS_UPDATE_AUTO) || '0', 10) || 0;
+      if (Date.now() - last < 24 * 3600 * 1000) return;
+      localStorage.setItem(LS_UPDATE_AUTO, String(Date.now()));
+      checkForUpdate(false);
+    } catch (e) {}
+  }
+
   function openSettings() {
     showScreen('settings');
     renderSettings();
@@ -3208,9 +3400,10 @@ function cardThumbUrl(a) {
     if (S.screen !== 'home') { goBack(); return; }
   };
 
-  function confirmBox(title, msg, okText, fn, kind) {
+  function confirmBox(title, msg, okText, fn, kind, cancelFn) {
     S.confirmFn = fn;
     S.confirmKind = kind || '';
+    S.confirmCancelFn = cancelFn || null;
     $('confirmTitle').textContent = title;
     $('confirmMsg').textContent = msg;
     $('confirmOk').textContent = okText || '确定';
@@ -3219,15 +3412,19 @@ function cardThumbUrl(a) {
   }
   function closeConfirm() {
     $('confirm').classList.add('hidden');
+    var cfn = S.confirmCancelFn;
     S.confirmFn = null;
     S.confirmKind = '';
+    S.confirmCancelFn = null;
     syncBack();
+    if (cfn) cfn();
   }
   function onConfirmOk() {
     var fn = S.confirmFn;
     $('confirm').classList.add('hidden');
     S.confirmFn = null;
     S.confirmKind = '';
+    S.confirmCancelFn = null;
     syncBack();
     if (fn) fn();
   }
@@ -6574,6 +6771,11 @@ function cardThumbUrl(a) {
         '<span class="set-ico">' + icon('open') + '</span>' +
         '<span class="set-main"><b>关于本应用</b></span>' +
         '<span class="set-value">v' + esc(getAppVersion()) + '</span>' + icon('chevron', 'row-chevron') +
+      '</button>' +
+      '<button class="set-row set-row-btn" type="button" data-check-update="1">' +
+        '<span class="set-ico">' + icon('restore') + '</span>' +
+        '<span class="set-main"><b>检查更新</b><small data-update-msg="1">' + esc(updateHintText()) + '</small></span>' +
+        '<span class="set-value" data-update-status="1">' + esc(updateStatusText()) + '</span>' + icon('chevron', 'row-chevron') +
       '</button></div></div>';
     html += '<div class="set-group"><div class="set-group-title">数据管理</div><div class="set-card">' +
       '<button class="set-row set-row-btn danger-row" type="button" id="stReset">' +
@@ -6608,6 +6810,7 @@ function cardThumbUrl(a) {
     t = e.target.closest('[data-open-stats]');
     if (t) { openStatsPage(t.getAttribute('data-open-stats') || 'settings'); return; }
     if (e.target.closest('[data-open-about]')) { openAboutPage(); return; }
+    if (e.target.closest('[data-check-update]')) { onUpdateCheckClick(); return; }
     if (e.target.closest('#stPerm')) {
       if (S.perm === 'full') openSystemSettings(); else requestPerm();
       return;
@@ -7828,6 +8031,9 @@ function cardThumbUrl(a) {
     updateTabbar();
     updateHeader();
     syncBack();
+    if (window.bridge && typeof window.bridge.checkUpdate === 'function') {
+      setTimeout(maybeAutoCheckUpdate, 2500);
+    }
   }
 
 
