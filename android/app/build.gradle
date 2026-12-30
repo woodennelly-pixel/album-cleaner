@@ -8,8 +8,8 @@ android {
     applicationId 'com.self.albumclean'
     minSdk 30
     targetSdk 34
-        versionCode 43
-        versionName '3.17'
+        versionCode 44
+        versionName '3.18'
     ndk { abiFilters 'arm64-v8a' }
   }
 
