@@ -283,7 +283,7 @@ function cardThumbUrl(a) {
     var out = [];
     for (var i = 0; i < S.assets.length; i++) {
       var a = S.assets[i];
-      if (!isProcessed(a)) out.push(a);
+      if (!isProcessed(a) && !isCompanionVideo(a)) out.push(a);
     }
     return out;
   }
@@ -1837,6 +1837,15 @@ function cardThumbUrl(a) {
     $('infoTitle').textContent = a.t === 'v' ? '视频信息' : (a.sc ? '截图信息' : '照片信息');
     $('infoBody').innerHTML = infoRowsHtml(a);
   }
+  function openLiveCompanion(a) {
+    var v = liveCompanionOf(a);
+    if (!v) { toast('没有可用的实况附片'); return; }
+    var cur = validAccessible(v);
+    if (!cur) { toast('实况附片已不可访问'); return; }
+    closeInfoSheet();
+    S.previewOverride = [cur];
+    openPreview(cur, 'companion');
+  }
 
   function openInfoSheet(a) {
     if (!a) return;
@@ -3036,7 +3045,7 @@ function cardThumbUrl(a) {
     if (!box) return;
     var mode = S.memory.mode === 'today' ? 'today' : 'random';
     $('memoryTitle').textContent = mode === 'today' ? '那年今日' : '回忆盲盒';
-    var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x); });
+    var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x) && !isCompanionVideo(x); });
     if (list.length !== (S.memory.list || []).length) {
       S.memory.list = list;
       if ((S.memory.idx || 0) >= list.length) S.memory.idx = 0;
@@ -3927,7 +3936,7 @@ function cardThumbUrl(a) {
     var out = [];
     for (var i = 0; i < S.assets.length; i++) {
       var a = S.assets[i];
-      if (S.state.gone[a.id]) continue;
+      if (S.state.gone[a.id] || isCompanionVideo(a)) continue;
       out.push(a);
     }
     return out;
@@ -4360,17 +4369,44 @@ function cardThumbUrl(a) {
     if (!v && a.loc) v = a.loc;
     return v ? String(v).replace(/[·•]/g, ' · ') : '';
   }
-  function isLiveAsset(a) {
-    if (!a || a.id == null || a.t === 'v') return false;
+  function liveInfoOf(a) {
+    if (!a || a.id == null || a.t === 'v') return null;
     if (!S.liveCache) S.liveCache = {};
     var k = String(a.id);
-    if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) return !!S.liveCache[k];
-    var lv = false;
+    if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) return S.liveCache[k] || null;
+    var info = null;
     if (window.bridge && window.bridge.liveInfo) {
-      try { lv = !!window.bridge.liveInfo(a.id); } catch (e) { lv = false; }
+      try {
+        var raw = window.bridge.liveInfo(a.id);
+        if (raw) {
+          if (typeof raw === 'string') {
+            try { info = JSON.parse(raw); } catch (e) { info = { live: true }; }
+          } else if (typeof raw === 'object') info = raw;
+          else info = { live: true };
+        }
+      } catch (e) { info = null; }
     }
-    S.liveCache[k] = lv;
-    return lv;
+    if (!info || !info.live) info = null;
+    S.liveCache[k] = info || false;
+    return info;
+  }
+  function isLiveAsset(a) {
+    return !!liveInfoOf(a);
+  }
+  // 只有主图与附片双向索引、内嵌/配对结论都一致时，才把独立短视频视为实况附片。
+  function liveCompanionOf(a) {
+    if (!a || a.t !== 'i' || a.liveVid == null) return null;
+    var info = liveInfoOf(a);
+    if (!info || info.source !== 'paired' || String(info.companionId) !== String(a.liveVid)) return null;
+    var v = S.byId ? S.byId[a.liveVid] : null;
+    if (!v || v.t !== 'v' || String(v.liveOf) !== String(a.id)) return null;
+    return v;
+  }
+  function isCompanionVideo(a) {
+    if (!a || a.t !== 'v' || a.liveOf == null) return false;
+    var owner = S.byId ? S.byId[a.liveOf] : null;
+    if (!owner || owner.t !== 'i' || String(owner.liveVid) !== String(a.id)) return false;
+    return !!liveCompanionOf(owner);
   }
   function cardMetaLine(a) {
     var loc = locCached(a);
@@ -4973,7 +5009,10 @@ function cardThumbUrl(a) {
       $('pvTip').classList.toggle('hidden', !tip);
     }
     var btns;
-    if (S.state.trash[a.id]) {
+    if (isCompanionVideo(a)) {
+      // 实况附片只读预览：保留/待删/归档必须随主图一起处理，避免单独改变附片状态
+      btns = '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
+    } else if (S.state.trash[a.id]) {
       btns = '<button class="btn" data-pv="restore">' + icon('restore') + '<span>恢复</span></button>' +
         '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     } else {
@@ -5008,6 +5047,10 @@ function cardThumbUrl(a) {
     var cur = validAccessible(a);
     if (!cur) { toast('这项内容已不可访问'); closePreview(); return; }
     a = cur;
+    if (isCompanionVideo(a) && act !== 'open') {
+      toast('实况附片随主图一起处理');
+      return;
+    }
     if (act === 'open') {
       try { window.bridge.openAsset(a.id); } catch (err) { toast('无法打开'); }
       return;
@@ -5656,6 +5699,7 @@ function cardThumbUrl(a) {
       var bid = key.slice(2);
       for (var i = 0; i < S.assets.length; i++) {
         var a = S.assets[i];
+        if (isCompanionVideo(a)) continue;
         if (a.bid && String(a.bid) === bid) {
           var pp = String(a.p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
           if (pp) return pp + '/';
@@ -5676,6 +5720,7 @@ function cardThumbUrl(a) {
     var i, a;
     for (i = 0; i < S.assets.length; i++) {
       a = S.assets[i];
+      if (isCompanionVideo(a)) continue;
       var key = albumKeyOf(a);
       var name = (a.b || '').trim() || '未分类';
       var path = String(a.p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -5991,7 +6036,7 @@ function cardThumbUrl(a) {
       for (var j = 0; j < gs[i].length; j++) {
         var id = gs[i][j];
         var a = S.byId[id];
-        if (a && !isProcessed(a) && validAccessible(a)) members.push(id);
+        if (a && !isProcessed(a) && validAccessible(a) && !isCompanionVideo(a)) members.push(id);
       }
       if (members.length >= 2) out.push(members);
     }
@@ -6040,7 +6085,7 @@ function cardThumbUrl(a) {
       var e = entries[i];
       if (!e) continue;
       var a = S.byId[e[0]];
-      if (!a || isProcessed(a) || !validAccessible(a)) continue;
+      if (!a || isProcessed(a) || !validAccessible(a) || isCompanionVideo(a)) continue;
       var hex = String(e[1] || '0000000000000000');
       while (hex.length < 16) hex = '0' + hex;
       var it = {
@@ -7172,6 +7217,8 @@ function cardThumbUrl(a) {
     rows.push(['文件名', a.n || '未命名']);
     rows.push(['类型', a.t === 'v' ? '视频' : (a.sc ? '截图' : '照片')]);
     if (isLiveAsset(a)) rows.push(['实况', '动态照片']);
+    var companion = (a.t === 'i') ? liveCompanionOf(a) : null;
+    if (companion) rows.push(['实况附片', (companion.n || '视频') + ' · ' + fmtSize(companion.s)]);
     rows.push(['时间', a.d ? dateTimeLabel(a.d) : '日期未知']);
     if (a.w && a.h) rows.push(['分辨率', a.w + ' × ' + a.h]);
     if (a.s != null) rows.push(['大小', fmtSize(a.s)]);
@@ -7189,13 +7236,17 @@ function cardThumbUrl(a) {
     for (var i = 0; i < rows.length; i++) {
       h += '<div class="info-row"><span>' + rows[i][0] + '</span><b>' + esc(String(rows[i][1])) + '</b></div>';
     }
-    return h + '</div>';
+    h += '</div>';
+    if (companion) h += '<button type="button" class="btn block info-live-btn" id="infoLiveCompanion">查看实况附片</button>';
+    return h;
   }
   function renderInfoSheet(a) {
     if (!a) return;
     if (S.infoCustom) { renderRangeInfoBody(); return; }
     $('infoTitle').textContent = a.t === 'v' ? '视频信息' : (a.sc ? '截图信息' : '照片信息');
     $('infoBody').innerHTML = infoRowsHtml(a);
+    var liveBtn = $('infoLiveCompanion');
+    if (liveBtn) liveBtn.addEventListener('click', function () { openLiveCompanion(a); });
   }
   function openInfoSheet(a) {
     if (!a) return;
@@ -7247,7 +7298,7 @@ function cardThumbUrl(a) {
       if (a) { S.memory.lastId = a.id; haptic(8); } else S.memory.cleared = true;
     } else {
       var allToday = todayMemories();
-      S.memory.docList = allToday.filter(function (x) { return !isProcessed(x); });
+      S.memory.docList = allToday.filter(function (x) { return !isProcessed(x) && !isCompanionVideo(x); });
       S.memory.list = S.memory.docList.slice();
       if (!S.memory.list.length) S.memory.cleared = allToday.length > 0;
     }
@@ -8312,7 +8363,7 @@ function cardThumbUrl(a) {
     var out = [], arr = S.assets || [];
     for (var i = 0; i < arr.length; i++) {
       var a = arr[i];
-      if (!a || !validAccessible(a) || S.state.trash[a.id]) continue;
+      if (!a || !validAccessible(a) || S.state.trash[a.id] || isCompanionVideo(a)) continue;
       out.push(a);
     }
     return out;
@@ -8328,6 +8379,7 @@ function cardThumbUrl(a) {
   }
   function deepProtectionRank(a) {
     if (!a) return 0;
+    if (isCompanionVideo(a)) return 6;
     if (S.state.protect && S.state.protect[a.id]) return 6;
     if (a.fav) return 5;
     if (S.state.keep && S.state.keep[a.id]) return 4;
@@ -8342,6 +8394,7 @@ function cardThumbUrl(a) {
     return 0;
   }
   function deepProtectReason(a) {
+    if (isCompanionVideo(a)) return '实况附片（随主图保护）';
     var r = deepProtectionRank(a);
     if (r === 6) return '已手动保护';
     if (r === 5) return '已收藏';
@@ -8765,7 +8818,7 @@ function cardThumbUrl(a) {
     var active = [];
     for (var i = 0; i < rawMembers.length; i++) {
       var id = Number(rawMembers[i]), a = S.byId[id];
-      if (!a || !validAccessible(a) || S.state.trash[id]) continue;
+      if (!a || !validAccessible(a) || S.state.trash[id] || isCompanionVideo(a)) continue;
       if (active.indexOf(id) < 0) active.push(id);
     }
     if (active.length < 2) return null;
@@ -8915,6 +8968,7 @@ function cardThumbUrl(a) {
     var sens = S.prefs.deepSens || 'standard';
     for (var i = 0; i < scope.length; i++) {
       var a = scope[i];
+      if (isCompanionVideo(a)) continue;
       if ((a.s || 0) >= DEEP_LARGE) large.push(a);
       if (a.t === 'v') {
         var rec = deepIsRecordingVideo(a);

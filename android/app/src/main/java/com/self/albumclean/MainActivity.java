@@ -373,8 +373,6 @@ public class MainActivity extends Activity {
 
     private String detectLiveMeta(long uid) {
         if ((uid & 1L) != 0L) return "";
-        Long pairVideo = liveVideoByImage.get(uid);
-        if (pairVideo != null && pairVideo.longValue() > 0L) return "vid:" + pairVideo;
         Long knownSize = idToSize.get(uid);
         long size = knownSize != null ? knownSize : -1L;
         if (size <= 0) {
@@ -387,30 +385,37 @@ public class MainActivity extends Activity {
                 if (c != null) try { c.close(); } catch (Throwable ignored) {}
             }
         }
-        if (size <= 0) return "";
-        String head = readHeadText(uriFor(uid), 16384);
-        if (head == null || head.isEmpty()) return "";
-        boolean flagOn = head.contains("MotionPhoto=\"1\"") || head.contains("MotionPhoto='1'")
-                || head.contains("MicroVideo=\"1\"") || head.contains("MicroVideo='1'");
-        if (!flagOn) return "";
-        long length = -1;
-        Matcher item = LIVE_ITEM.matcher(head);
-        if (item.find()) {
-            Matcher lm = LIVE_LEN.matcher(item.group());
-            if (lm.find()) {
-                try { length = Long.parseLong(lm.group(1)); } catch (Throwable ignored) {}
+        if (size > 0) {
+            String head = readHeadText(uriFor(uid), 16384);
+            if (head != null && !head.isEmpty()) {
+                boolean flagOn = head.contains("MotionPhoto=\"1\"") || head.contains("MotionPhoto='1'")
+                        || head.contains("MicroVideo=\"1\"") || head.contains("MicroVideo='1'");
+                if (flagOn) {
+                    long length = -1;
+                    Matcher item = LIVE_ITEM.matcher(head);
+                    if (item.find()) {
+                        Matcher lm = LIVE_LEN.matcher(item.group());
+                        if (lm.find()) {
+                            try { length = Long.parseLong(lm.group(1)); } catch (Throwable ignored) {}
+                        }
+                    }
+                    if (length <= 0) {
+                        Matcher om = LIVE_OLD_OFFSET.matcher(head);
+                        if (om.find()) {
+                            try { length = Long.parseLong(om.group(1)); } catch (Throwable ignored) {}
+                        }
+                    }
+                    // 文件自称内嵌实况但片段范围无效：不能退回同名配对，避免错认附片。
+                    if (length <= 0 || length >= size) return "";
+                    long offset = size - length;
+                    if (offset <= 0) return "";
+                    return offset + ":" + length;
+                }
             }
         }
-        if (length <= 0) {
-            Matcher om = LIVE_OLD_OFFSET.matcher(head);
-            if (om.find()) {
-                try { length = Long.parseLong(om.group(1)); } catch (Throwable ignored) {}
-            }
-        }
-        if (length <= 0 || length >= size) return "";
-        long offset = size - length;
-        if (offset <= 0) return "";
-        return offset + ":" + length;
+        Long pairVideo = liveVideoByImage.get(uid);
+        if (pairVideo != null && pairVideo.longValue() > 0L) return "vid:" + pairVideo;
+        return "";
     }
 
     // 成对实况：把同名的独立 mp4 复制到缓存目录，供 serveLive 返回给 WebView 播放。
@@ -1142,6 +1147,13 @@ public class MainActivity extends Activity {
                 o.put("m", a.mime);
                 o.put("sc", a.screenshot);
                 o.put("fav", a.favorite);
+                if (a.type == 3) {
+                    Long owner = liveImageByVideo.get(a.id);
+                    if (owner != null) o.put("liveOf", owner.longValue());
+                } else {
+                    Long liveVid = liveVideoByImage.get(a.id);
+                    if (liveVid != null) o.put("liveVid", liveVid.longValue());
+                }
                 arr.put(o);
             }
             return arr.toString();
@@ -1152,11 +1164,12 @@ public class MainActivity extends Activity {
     }
 
     // vivo 等机型的实况照片是“同目录同名 jpg + mp4”成对存储（JPG 里没有 MotionPhoto 标记）。
-    // 这里按 (RELATIVE_PATH|去扩展名文件名) 配对；时长 <= 15 秒的短视频才当作实况视频，避免误隐藏同名普通视频。
+    // 只在同一存储卷、同一相对目录、去扩展名同名、时间接近且唯一候选时建立配对；
+    // 时长 > 0 且 <= 15 秒的短视频才当作实况视频，避免误隐藏同名普通视频或缺失时长的视频。
     private void rebuildLivePairs() {
         liveVideoByImage.clear();
         liveImageByVideo.clear();
-        Map<String, Long> imageByKey = new HashMap<>();
+        Map<String, List<Long>> imagesByKey = new HashMap<>();
         for (Map.Entry<Long, String> e : idToName.entrySet()) {
             long uid = e.getKey();
             if ((uid & 1L) != 0L) continue;
@@ -1166,26 +1179,58 @@ public class MainActivity extends Activity {
             String ext = low.substring(dot + 1);
             if (!ext.equals("jpg") && !ext.equals("jpeg")) continue;
             String path = idToPath.get(uid);
-            path = path == null ? "" : path.toLowerCase(Locale.ROOT);
-            imageByKey.put(path + "|" + low.substring(0, dot), uid);
+            path = path == null ? "" : path.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            String vol = idToVol.get(uid);
+            vol = vol == null ? "" : vol.trim().toLowerCase(Locale.ROOT);
+            Long date = idToDate.get(uid);
+            if (path.isEmpty() || vol.isEmpty() || date == null || date.longValue() <= 0L) continue;
+            String key = vol + "|" + path + "|" + low.substring(0, dot);
+            List<Long> list = imagesByKey.get(key);
+            if (list == null) { list = new ArrayList<>(); imagesByKey.put(key, list); }
+            list.add(uid);
         }
-        if (imageByKey.isEmpty()) return;
+        if (imagesByKey.isEmpty()) return;
+        Map<String, List<Long>> videosByKey = new HashMap<>();
         for (Map.Entry<Long, String> e : idToName.entrySet()) {
             long uid = e.getKey();
             if ((uid & 1L) == 0L) continue;
             Long dur = idToDur.get(uid);
-            if (dur != null && dur > 15000L) continue;
+            if (dur == null || dur.longValue() <= 0L || dur.longValue() > 15000L) continue;
             String low = e.getValue() == null ? "" : e.getValue().toLowerCase(Locale.ROOT);
             int dot = low.lastIndexOf('.');
             if (dot <= 0) continue;
             String ext = low.substring(dot + 1);
             if (!ext.equals("mp4") && !ext.equals("mov")) continue;
             String path = idToPath.get(uid);
-            path = path == null ? "" : path.toLowerCase(Locale.ROOT);
-            Long img = imageByKey.get(path + "|" + low.substring(0, dot));
-            if (img == null) continue;
-            liveVideoByImage.put(img, uid);
-            liveImageByVideo.put(uid, img);
+            path = path == null ? "" : path.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            String vol = idToVol.get(uid);
+            vol = vol == null ? "" : vol.trim().toLowerCase(Locale.ROOT);
+            Long date = idToDate.get(uid);
+            if (path.isEmpty() || vol.isEmpty() || date == null || date.longValue() <= 0L) continue;
+            String key = vol + "|" + path + "|" + low.substring(0, dot);
+            List<Long> imgs = imagesByKey.get(key);
+            if (imgs == null || imgs.size() != 1) continue;
+            List<Long> list = videosByKey.get(key);
+            if (list == null) { list = new ArrayList<>(); videosByKey.put(key, list); }
+            list.add(uid);
+        }
+        for (Map.Entry<String, List<Long>> e : videosByKey.entrySet()) {
+            List<Long> vids = e.getValue();
+            if (vids == null || vids.size() != 1) continue;
+            List<Long> imgs = imagesByKey.get(e.getKey());
+            if (imgs == null || imgs.size() != 1) continue;
+            long img = imgs.get(0).longValue();
+            long vid = vids.get(0).longValue();
+            Long idt = idToDate.get(img);
+            Long vdt = idToDate.get(vid);
+            if (idt == null || vdt == null) continue;
+            long diff = idt.longValue() - vdt.longValue();
+            if (diff < 0) diff = -diff;
+            if (diff > 5000L) continue;
+            liveVideoByImage.put(img, vid);
+            liveImageByVideo.put(vid, img);
         }
     }
 
@@ -3919,11 +3964,21 @@ public class MainActivity extends Activity {
             try {
                 String meta = liveMetaFor(id);
                 if (meta == null || meta.isEmpty()) return "";
-                String[] p = meta.split(":");
-                if (p.length != 2) return "";
                 JSONObject o = new JSONObject();
                 o.put("live", true);
-                o.put("size", Long.parseLong(p[1]));
+                if (meta.startsWith("vid:")) {
+                    long vid;
+                    try { vid = Long.parseLong(meta.substring(4)); } catch (Throwable t) { return ""; }
+                    Long sz = idToSize.get(vid);
+                    o.put("size", sz == null ? 0L : sz.longValue());
+                    o.put("source", "paired");
+                    o.put("companionId", vid);
+                } else {
+                    String[] p = meta.split(":");
+                    if (p.length != 2) return "";
+                    o.put("size", Long.parseLong(p[1]));
+                    o.put("source", "embedded");
+                }
                 return o.toString();
             } catch (Throwable t) {
                 return "";

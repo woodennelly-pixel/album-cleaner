@@ -524,6 +524,7 @@ img { -webkit-user-drag: none; }
 .sheet-empty { padding: 24px 4px; text-align: center; font-size: 13.5px; color: var(--icon-2); }
 .info-body { flex: 1; min-height: 0; max-height: 56vh; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding-bottom: 6px; scrollbar-width: none; }
 .info-list { display: flex; flex-direction: column; }
+.info-live-btn { margin-top: 12px; }
 .info-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 12px 2px; border-bottom: 1px solid var(--divider); font-size: 13.5px; line-height: 1.45; }
 .info-row:last-child { border-bottom: none; }
 .info-row span { flex: none; color: var(--text-2); }
