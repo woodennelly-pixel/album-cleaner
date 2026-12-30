@@ -7590,7 +7590,10 @@ function cardThumbUrl(a) {
     el = $('albumQuick'); if (el) el.addEventListener('click', onAlbumPick);
     el = $('albumList'); if (el) el.addEventListener('click', onAlbumPick);
     el = $('albumNewBtn'); if (el) el.addEventListener('click', onAlbumNew);
-    el = $('albumSearch'); if (el) el.addEventListener('input', function () { S.albumSearch = el.value; renderAlbumList(); });
+(function () {
+      var searchEl = $('albumSearch');
+      if (searchEl) searchEl.addEventListener('input', function () { S.albumSearch = searchEl.value; renderAlbumList(); });
+    })();
     el = $('monthList'); if (el) el.addEventListener('click', onMonthPick);
     el = $('monthClose'); if (el) el.addEventListener('click', closeMonthSheet);
     el = $('filterBody'); if (el) el.addEventListener('click', onFilterClick);
