@@ -4,6 +4,7 @@
   var LS_STATE = 'albumclean_state_v1';
   var LS_HINT = 'albumclean_hint_v1';
   var LS_THEME = 'albumclean_theme_v1';
+  var LS_SYSTRASH_HELP = 'albumclean_systrash_help_v1';
   var LARGE = 50 * 1024 * 1024;
 
   var S = {
@@ -16,7 +17,7 @@
     filter: { type: 'all', month: null, year: null, album: null },
     randomMode: false,
     similar: { status: 'idle', done: 0, total: 0, entries: [], groups: [], picked: {}, skipped: {}, limit: 12, month: null, type: 'all' },
-    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null, pendingTk: '', pendingBatchTk: '' },
+    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null, pendingTk: '', pendingBatchTk: '', helpOpen: false },
     pending: [],
     deck: [],
     history: [],
@@ -7261,10 +7262,15 @@ function cardThumbUrl(a) {
         '<div class="st-actions"><button class="btn danger" data-sys-purge-all="1"' + (st.busy || S.busy ? ' disabled' : '') + '>一键彻底删除（' + fmtNum(eligible) + ' 项）</button></div></div>';
     }
     h += sysRestoreReportHtml();
-    if (d.note) h += '<div class="sx-note">' + esc(d.note) + '</div>';
-    if (!items.length) {
-      h += '<div class="st-warn">系统当前没有向本应用返回已回收媒体。这不等于系统回收站为空：其他应用、系统相册或“最近删除”中的项目可能对这里不可见。</div>';
-    } else {
+    if (st.helpOpen) { try { if (localStorage.getItem(LS_SYSTRASH_HELP) !== '1') localStorage.setItem(LS_SYSTRASH_HELP, '1'); } catch (e) {} }
+    var helpNote = d.note || '这里只列出系统媒体库允许本应用看到的已回收媒体（可能包括本应用提交的项，也可能不包含其他应用或系统相册放入回收站的内容）。回收站中的项目仍占用存储空间。';
+    h += '<div class="st-help"><button class="st-help-btn" type="button" data-sys-help-toggle="1" aria-expanded="' + (st.helpOpen ? 'true' : 'false') + '"><span>回收站说明</span><span class="st-help-state">' + (st.helpOpen ? '收起' : '展开') + '</span></button>';
+    if (st.helpOpen) {
+      h += '<div class="st-help-body"><p>' + esc(helpNote) + '</p>' +
+        '<p>' + (items.length ? '' : '当前没有显示项目，也不等于系统回收站为空：') + '其他应用、系统相册或“最近删除”中的项目可能对这里不可见；权限或厂商限制下也可能读不到。恢复和彻底删除需要系统确认，可能失败或状态未知，结果以上方核对为准。</p></div>';
+    }
+    h += '</div>';
+    if (items.length) {
       h += '<div class="st-list">';
       var limit = Math.min(items.length, st.shown || 40);
       for (var i = 0; i < limit; i++) {
@@ -7285,7 +7291,6 @@ function cardThumbUrl(a) {
       h += '</div>';
       if (items.length > limit) h += '<button class="btn block st-more" data-sys-more="1">显示更多（还有 ' + fmtNum(items.length - limit) + ' 项）</button>';
     }
-    h += '<div class="sx-note">这里只列出系统允许本应用看到的已回收媒体，可能不含其他应用或系统相册放入的项目，权限或厂商限制下也可能读不到。恢复需要系统确认，可能失败或状态未知，结果以上方核对为准。</div>';
     box.innerHTML = h;
   }
   function loadSysTrash() {
@@ -7311,6 +7316,9 @@ function cardThumbUrl(a) {
     }, 30);
   }
   function openSysTrash() {
+    var seen = false;
+    try { seen = localStorage.getItem(LS_SYSTRASH_HELP) === '1'; } catch (e) {}
+    S.sysTrash.helpOpen = !seen;
     showScreen('sysTrash');
     loadSysTrash();
   }
@@ -7344,8 +7352,13 @@ function cardThumbUrl(a) {
     catch (e) { S.busy = false; S.sysTrash.busy = false; S.sysTrash.pendingBatchTk = ''; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
   }
   function onSysTrashClick(e) {
-    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more],[data-sys-purge],[data-sys-purge-all]') : null;
+    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more],[data-sys-purge],[data-sys-purge-all],[data-sys-help-toggle]') : null;
     if (!t) return;
+    if (t.hasAttribute('data-sys-help-toggle')) {
+      S.sysTrash.helpOpen = !S.sysTrash.helpOpen;
+      if (S.screen === 'sysTrash') renderSysTrash();
+      return;
+    }
     if (t.hasAttribute('data-sys-more')) { S.sysTrash.shown = (S.sysTrash.shown || 40) + 60; renderSysTrash(); return; }
     if (t.hasAttribute('data-sys-refresh')) { loadSysTrash(); return; }
     if (S.busy || S.sysTrash.busy) return;
