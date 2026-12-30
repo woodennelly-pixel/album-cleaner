@@ -5,6 +5,7 @@ import android.content.ContentUris;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
@@ -15,6 +16,7 @@ import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -96,6 +98,8 @@ public class PlayerActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 全面屏铺满：不让 DecorView 先行消费系统栏 insets，由下方根布局统一按安全区留白
+        getWindow().setDecorFitsSystemWindows(false);
         vid = getIntent().getLongExtra("id", 0L);
         long raw = vid >> 1;
         uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, raw);
@@ -141,12 +145,21 @@ public class PlayerActivity extends Activity {
         column.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 中间区域：用 FrameLayout 占满 topBar 与 bar 之间的剩余空间。
+        // VideoView.onMeasure 在 EXACTLY 约束下会按视频比例把自身测回比例尺寸，
+        // 若直接放进 LinearLayout 会被默认贴左上排布（竖屏贴左、横屏贴顶）。
+        // 这里让 FrameLayout 承接权重空间，VideoView 居中，由框架完成等比适配。
+        FrameLayout stage = new FrameLayout(this);
+        stage.setBackgroundColor(Color.BLACK);
+        column.addView(stage, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         vv = new VideoView(this);
         vv.setBackground(null);
-        LinearLayout.LayoutParams vvLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        vvLp.gravity = Gravity.CENTER_VERTICAL;
-        column.addView(vv, vvLp);
+        FrameLayout.LayoutParams vvLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        vvLp.gravity = Gravity.CENTER;
+        stage.addView(vv, vvLp);
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
@@ -264,6 +277,16 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         column.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 安全区：顶部/底部/侧边避让状态栏、导航手势条与刘海，内容排在安全区域内。
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                Insets safe = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            }
+        });
 
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
