@@ -134,6 +134,7 @@ public class MainActivity extends Activity {
     private final Map<Long, Long> idToDur = new ConcurrentHashMap<>();
     private final Map<Long, String> idToVol = new ConcurrentHashMap<>();
     private final Map<Long, Long> idToDate = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToTaken = new ConcurrentHashMap<>();
     private final Map<Long, Integer> idToW = new ConcurrentHashMap<>();
     private final Map<Long, Integer> idToH = new ConcurrentHashMap<>();
     private final Map<Long, Boolean> idToFav = new ConcurrentHashMap<>();
@@ -197,6 +198,7 @@ public class MainActivity extends Activity {
         int h;
         long size;
         long date;
+        long takenDate;
         long durationMs;
         boolean screenshot;
         boolean favorite;
@@ -947,6 +949,7 @@ public class MainActivity extends Activity {
                 a.size = c.getLong(iSize);
                 long dt = c.getLong(iTaken);
                 long da = c.getLong(iAdded);
+                a.takenDate = dt > 0 ? dt : 0L;
                 a.date = dt > 0 ? dt : da * 1000L;
                 String b = c.getString(iBucket);
                 a.bucket = b == null ? "" : b;
@@ -1021,6 +1024,7 @@ public class MainActivity extends Activity {
                 a.size = c.getLong(iSize);
                 long dt = c.getLong(iTaken);
                 long da = c.getLong(iAdded);
+                a.takenDate = dt > 0 ? dt : 0L;
                 a.date = dt > 0 ? dt : da * 1000L;
                 String b = c.getString(iBucket);
                 a.bucket = b == null ? "" : b;
@@ -1103,6 +1107,7 @@ public class MainActivity extends Activity {
         idToDur.clear();
         idToVol.clear();
         idToDate.clear();
+        idToTaken.clear();
         idToW.clear();
         idToH.clear();
         idToFav.clear();
@@ -1124,6 +1129,7 @@ public class MainActivity extends Activity {
             idToDur.put(a.id, a.durationMs);
             idToVol.put(a.id, a.volume == null ? "" : a.volume);
             idToDate.put(a.id, a.date);
+            idToTaken.put(a.id, a.takenDate);
             idToW.put(a.id, a.w);
             idToH.put(a.id, a.h);
             idToFav.put(a.id, a.favorite);
@@ -1164,7 +1170,7 @@ public class MainActivity extends Activity {
     }
 
     // vivo 等机型的实况照片是“同目录同名 jpg + mp4”成对存储（JPG 里没有 MotionPhoto 标记）。
-    // 只在同一存储卷、同一相对目录、去扩展名同名、时间接近且唯一候选时建立配对；
+    // 只在同一存储卷、同一相对目录、去扩展名同名、双方 DATE_TAKEN 均有效且时间接近、唯一候选时建立配对（不采用 DATE_ADDED 推断）；
     // 时长 > 0 且 <= 15 秒的短视频才当作实况视频，避免误隐藏同名普通视频或缺失时长的视频。
     private void rebuildLivePairs() {
         liveVideoByImage.clear();
@@ -1183,7 +1189,7 @@ public class MainActivity extends Activity {
             while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
             String vol = idToVol.get(uid);
             vol = vol == null ? "" : vol.trim().toLowerCase(Locale.ROOT);
-            Long date = idToDate.get(uid);
+            Long date = idToTaken.get(uid);
             if (path.isEmpty() || vol.isEmpty() || date == null || date.longValue() <= 0L) continue;
             String key = vol + "|" + path + "|" + low.substring(0, dot);
             List<Long> list = imagesByKey.get(key);
@@ -1207,7 +1213,7 @@ public class MainActivity extends Activity {
             while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
             String vol = idToVol.get(uid);
             vol = vol == null ? "" : vol.trim().toLowerCase(Locale.ROOT);
-            Long date = idToDate.get(uid);
+            Long date = idToTaken.get(uid);
             if (path.isEmpty() || vol.isEmpty() || date == null || date.longValue() <= 0L) continue;
             String key = vol + "|" + path + "|" + low.substring(0, dot);
             List<Long> imgs = imagesByKey.get(key);
@@ -1223,8 +1229,8 @@ public class MainActivity extends Activity {
             if (imgs == null || imgs.size() != 1) continue;
             long img = imgs.get(0).longValue();
             long vid = vids.get(0).longValue();
-            Long idt = idToDate.get(img);
-            Long vdt = idToDate.get(vid);
+            Long idt = idToTaken.get(img);
+            Long vdt = idToTaken.get(vid);
             if (idt == null || vdt == null) continue;
             long diff = idt.longValue() - vdt.longValue();
             if (diff < 0) diff = -diff;
