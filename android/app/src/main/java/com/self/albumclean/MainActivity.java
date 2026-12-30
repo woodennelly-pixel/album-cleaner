@@ -887,6 +887,7 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERM) {
+            trashEpoch.incrementAndGet();
             notifyPermission();
         } else if (requestCode == REQ_LOC_PERM) {
             notifyLocationPermission();
@@ -1074,6 +1075,21 @@ public class MainActivity extends Activity {
     }
 
     private String buildAssetsJson() {
+        synchronized (trashIndexGate) {
+            trashEpoch.incrementAndGet();
+            rebuildingTrashIndex = true;
+        }
+        try {
+            return readIndexedAssets();
+        } finally {
+            synchronized (trashIndexGate) {
+                trashEpoch.incrementAndGet();
+                rebuildingTrashIndex = false;
+            }
+        }
+    }
+
+    private String readIndexedAssets() {
         idToType.clear();
         idToMime.clear();
         idToPath.clear();
@@ -1602,147 +1618,155 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void doTrash(final String idsJson) {
+    // DATA-002: invalidate an unsubmitted request on reload, permission change or pause.
+    private final java.util.concurrent.atomic.AtomicLong trashEpoch = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicBoolean checkingTrash = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Object trashIndexGate = new Object();
+    private volatile boolean rebuildingTrashIndex;
+
+    private static final String[] TRASH_PROJECTION = {
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.IS_TRASHED, MediaStore.MediaColumns.IS_PENDING
+    };
+
+    private final class TrashTarget {
+        final long uid;
+        final int type;
+        final String name, path, volume, mime;
+        final Long size, date;
+        final Uri uri;
+
+        TrashTarget(long id) {
+            uid = id;
+            type = (id & 1L) == 1L ? 3 : 1;
+            name = idToName.get(id);
+            path = idToPath.get(id);
+            volume = idToVol.get(id);
+            mime = idToMime.get(id);
+            size = idToSize.get(id);
+            date = idToDate.get(id);
+            if (uid <= 0 || uid > 9007199254740991L || name == null || name.isEmpty()
+                    || path == null || volume == null || volume.isEmpty() || mime == null || mime.isEmpty()
+                    || size == null || size < 0 || date == null || date <= 0 || !stillIndexed()) {
+                throw new IllegalArgumentException("Unverified media identity");
+            }
+            Uri collection = type == 3 ? MediaStore.Video.Media.getContentUri(volume)
+                    : MediaStore.Images.Media.getContentUri(volume);
+            uri = ContentUris.withAppendedId(collection, uid >> 1);
+        }
+
+        boolean stillIndexed() {
+            return Integer.valueOf(type).equals(idToType.get(uid))
+                    && name.equals(idToName.get(uid)) && path.equals(idToPath.get(uid))
+                    && volume.equals(idToVol.get(uid)) && mime.equals(idToMime.get(uid))
+                    && size.equals(idToSize.get(uid)) && date.equals(idToDate.get(uid));
+        }
+
+        boolean matchesMediaStore() {
+            try (Cursor c = getContentResolver().query(uri, TRASH_PROJECTION, null, null, null)) {
+                if (c == null || !c.moveToFirst()) return false;
+                long taken = colLong(c, MediaStore.MediaColumns.DATE_TAKEN, 0);
+                long stamp = taken > 0 ? taken : colLong(c, MediaStore.MediaColumns.DATE_ADDED, -1) * 1000L;
+                return colLong(c, MediaStore.MediaColumns._ID, -1) == (uid >> 1)
+                        && colLong(c, MediaStore.MediaColumns.IS_TRASHED, -1) == 0
+                        && colLong(c, MediaStore.MediaColumns.IS_PENDING, -1) == 0
+                        && volume.equals(colStr(c, MediaStore.MediaColumns.VOLUME_NAME))
+                        && name.equals(colStr(c, MediaStore.MediaColumns.DISPLAY_NAME))
+                        && path.equals(colStr(c, MediaStore.MediaColumns.RELATIVE_PATH))
+                        && mime.equals(colStr(c, MediaStore.MediaColumns.MIME_TYPE))
+                        && size == colLong(c, MediaStore.MediaColumns.SIZE, -1)
+                        && date == stamp && !c.moveToNext();
+            }
+        }
+    }
+
+    private boolean trashContextValid(long epoch, String permission) {
+        return resumed && !isFinishing() && !isDestroyed() && !rebuildingTrashIndex
+                && trashEpoch.get() == epoch && pendingTrashIds == null
+                && ("full".equals(permission) || "partial".equals(permission))
+                && permission.equals(permissionState());
+    }
+
+    private void rejectTrash(String ids) {
+        checkingTrash.set(false);
+        notifyTrash(false, ids, null);
+    }
+
+    private void verifyTrashSelection(String ids, long epoch, String permission) {
         try {
-            JSONArray arr = new JSONArray(idsJson);
-            if (arr == null || arr.length() == 0) {
-                notifyTrash(false, idsJson, null);
+            JSONArray arr = new JSONArray(ids);
+            if (arr.length() == 0 || !trashContextValid(epoch, permission)) {
+                rejectTrash(ids);
                 return;
             }
-            final Object self = this;
-            boolean permOk = true;
-            try {
-                java.lang.reflect.Method m = self.getClass().getDeclaredMethod("permissionState");
-                m.setAccessible(true);
-                Object pv = m.invoke(self);
-                permOk = pv != null && !"none".equals(String.valueOf(pv));
-            } catch (NoSuchMethodException ignored) {
-            } catch (Throwable t) {
-                permOk = false;
-            }
-            boolean resumedNow = true;
-            try {
-                java.lang.reflect.Field rf = self.getClass().getDeclaredField("resumed");
-                rf.setAccessible(true);
-                resumedNow = rf.getBoolean(self);
-            } catch (NoSuchFieldException ignored) {
-            } catch (Throwable t) {
-                resumedNow = false;
-            }
-            if (!permOk || !resumedNow || pendingTrashIds != null) {
-                notifyTrash(false, idsJson, null);
-                return;
-            }
-            final ArrayList<Uri> uris = new ArrayList<>();
+            ArrayList<TrashTarget> targets = new ArrayList<>();
+            ArrayList<Uri> uris = new ArrayList<>();
             HashSet<Long> seen = new HashSet<>();
             JSONArray items = new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
                 long id = arr.getLong(i);
-                if (!seen.add(id)) {
-                    notifyTrash(false, idsJson, null);
+                if (!seen.add(id) || trashEpoch.get() != epoch) {
+                    rejectTrash(ids);
                     return;
                 }
-                if (idToName == null || !idToName.containsKey(id) || idToPath == null || !idToPath.containsKey(id)) {
-                    notifyTrash(false, idsJson, null);
+                TrashTarget target = new TrashTarget(id);
+                if (!target.matchesMediaStore()) {
+                    rejectTrash(ids);
                     return;
                 }
-                boolean idComplete = true;
-                String[] idFields = { "idToType", "idToMime", "idToSize", "idToVol", "idToDate" };
-                for (int k = 0; k < idFields.length; k++) {
-                    try {
-                        java.lang.reflect.Field f = self.getClass().getDeclaredField(idFields[k]);
-                        f.setAccessible(true);
-                        Object mv = f.get(self);
-                        if (mv instanceof java.util.Map && !((java.util.Map) mv).containsKey(id)) {
-                            idComplete = false;
-                            break;
-                        }
-                    } catch (NoSuchFieldException ignored) {
-                    } catch (Throwable t) {
-                        idComplete = false;
-                    }
-                }
-                if (!idComplete) {
-                    notifyTrash(false, idsJson, null);
-                    return;
-                }
+                targets.add(target);
+                uris.add(target.uri);
+                items.put(trashItemJson(id, id, false));
+            }
+            String before = captureFree(items).toString();
+            String report = items.toString();
+            runOnUiThread(() -> {
                 try {
-                    java.lang.reflect.Field tf = self.getClass().getDeclaredField("idToType");
-                    tf.setAccessible(true);
-                    Object tv = tf.get(self);
-                    if (tv instanceof java.util.Map) {
-                        Object tvv = ((java.util.Map) tv).get(id);
-                        if (tvv instanceof Number) {
-                            int expectedType = (id & 1L) == 1L ? 3 : 1;
-                            if (((Number) tvv).intValue() != expectedType) {
-                                notifyTrash(false, idsJson, null);
+                    synchronized (trashIndexGate) {
+                        if (!trashContextValid(epoch, permission)) {
+                            rejectTrash(ids);
+                            return;
+                        }
+                        for (TrashTarget target : targets) {
+                            if (!target.stillIndexed()) {
+                                rejectTrash(ids);
                                 return;
                             }
                         }
-                    }
-                } catch (NoSuchFieldException ignored) {
-                } catch (Throwable t) {
-                    notifyTrash(false, idsJson, null);
-                    return;
-                }
-                Uri u = uriFor(id);
-                if (u == null) {
-                    notifyTrash(false, idsJson, null);
-                    return;
-                }
-                uris.add(u);
-                items.put(trashItemJson(id, id, false));
-            }
-            if (uris.isEmpty()) {
-                notifyTrash(false, idsJson, null);
-                return;
-            }
-            pendingTrashIds = idsJson;
-            pendingTrashItems = items.toString();
-            pendingTrashBefore = captureFree(items).toString();
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    boolean permStill = true;
-                    try {
-                        java.lang.reflect.Method m = self.getClass().getDeclaredMethod("permissionState");
-                        m.setAccessible(true);
-                        Object pv = m.invoke(self);
-                        permStill = pv != null && !"none".equals(String.valueOf(pv));
-                    } catch (NoSuchMethodException ignored) {
-                    } catch (Throwable t) {
-                        permStill = false;
-                    }
-                    boolean resumedStill = true;
-                    try {
-                        java.lang.reflect.Field rf = self.getClass().getDeclaredField("resumed");
-                        rf.setAccessible(true);
-                        resumedStill = rf.getBoolean(self);
-                    } catch (NoSuchFieldException ignored) {
-                    } catch (Throwable t) {
-                        resumedStill = false;
-                    }
-                    if (!permStill || !resumedStill || pendingTrashIds == null || !idsJson.equals(pendingTrashIds)) {
-                        pendingTrashIds = null;
-                        pendingTrashItems = null;
-                        pendingTrashBefore = null;
-                        notifyTrash(false, idsJson, null);
-                        return;
-                    }
-                    try {
                         PendingIntent pi = MediaStore.createTrashRequest(getContentResolver(), uris, true);
+                        pendingTrashIds = ids;
+                        pendingTrashItems = report;
+                        pendingTrashBefore = before;
                         startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH, null, 0, 0, 0);
-                    } catch (Throwable e) {
-                        Log.e(TAG, "trash request failed", e);
-                        pendingTrashIds = null;
-                        pendingTrashItems = null;
-                        pendingTrashBefore = null;
-                        notifyTrash(false, idsJson, null);
                     }
+                    checkingTrash.set(false);
+                } catch (Exception e) {
+                    pendingTrashIds = null;
+                    pendingTrashItems = null;
+                    pendingTrashBefore = null;
+                    rejectTrash(ids);
                 }
             });
-        } catch (Throwable e) {
-            Log.e(TAG, "trash parse failed", e);
-            notifyTrash(false, idsJson, null);
+        } catch (Exception e) {
+            rejectTrash(ids);
+        }
+    }
+
+    private void doTrash(final String idsJson) {
+        if (!checkingTrash.compareAndSet(false, true)) return;
+        try {
+            long epoch = trashEpoch.get();
+            String permission = permissionState();
+            if (!trashContextValid(epoch, permission)) {
+                rejectTrash(idsJson);
+                return;
+            }
+            new Thread(() -> verifyTrashSelection(idsJson, epoch, permission), "TrashCheck").start();
+        } catch (Exception e) {
+            rejectTrash(idsJson);
         }
     }
 
@@ -4427,6 +4451,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        trashEpoch.incrementAndGet();
         lastVideoBackUp = 0;
         Dialog vd = videoDialog;
         if (vd != null) {
