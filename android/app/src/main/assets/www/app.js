@@ -16,7 +16,7 @@
     filter: { type: 'all', month: null, year: null, album: null },
     randomMode: false,
     similar: { status: 'idle', done: 0, total: 0, entries: [], groups: [], picked: {}, skipped: {}, limit: 12, month: null, type: 'all' },
-    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null },
+    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null, pendingTk: '' },
     pending: [],
     deck: [],
     history: [],
@@ -40,6 +40,7 @@
     albumTarget: null,
     albumSearch: '',
     confirmFn: null,
+    confirmKind: '',
     toastTimer: null,
     hintShown: false,
     stackEls: [],
@@ -3206,8 +3207,9 @@ function cardThumbUrl(a) {
     if (S.screen !== 'home') { goBack(); return; }
   };
 
-  function confirmBox(title, msg, okText, fn) {
+  function confirmBox(title, msg, okText, fn, kind) {
     S.confirmFn = fn;
+    S.confirmKind = kind || '';
     $('confirmTitle').textContent = title;
     $('confirmMsg').textContent = msg;
     $('confirmOk').textContent = okText || '确定';
@@ -3217,14 +3219,22 @@ function cardThumbUrl(a) {
   function closeConfirm() {
     $('confirm').classList.add('hidden');
     S.confirmFn = null;
+    S.confirmKind = '';
     syncBack();
   }
   function onConfirmOk() {
     var fn = S.confirmFn;
     $('confirm').classList.add('hidden');
     S.confirmFn = null;
+    S.confirmKind = '';
     syncBack();
     if (fn) fn();
+  }
+  function invalidatePurgeConfirm() {
+    if (S.confirmKind === 'purge' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
+      closeConfirm();
+      toast('页面或权限状态已变化，请重新确认');
+    }
   }
 
   // ---------- misc ui ----------
@@ -3246,6 +3256,7 @@ function cardThumbUrl(a) {
   // ---------- bridge callbacks ----------
 
   window.onPermission = function (perm) {
+    invalidatePurgeConfirm();
     S.perm = perm || 'none';
     if (S.perm === 'none') {
       showAuth();
@@ -6995,6 +7006,7 @@ function cardThumbUrl(a) {
     S.similar.entries = [];
   }
   window.onPermission = function (perm) {
+    invalidatePurgeConfirm();
     S.perm = perm || 'none';
     dropTransientForPermChange();
     S.assets = [];
@@ -7028,6 +7040,7 @@ function cardThumbUrl(a) {
   // ---------- app lifecycle ----------
 
   window.onAppResume = function () {
+    invalidatePurgeConfirm();
     applyKeepAwake();
     try {
       var p = getPermState();
@@ -7035,6 +7048,7 @@ function cardThumbUrl(a) {
     } catch (e) {}
   };
   window.onAppPause = function () {
+    invalidatePurgeConfirm();
     try { if (window.bridge && window.bridge.setKeepAwake) window.bridge.setKeepAwake(false); } catch (e) {}
   };
 
@@ -7246,13 +7260,16 @@ function cardThumbUrl(a) {
         var it = items[i] || {};
         var nm = it.n || ('媒体 #' + (it.rawId != null ? it.rawId : it.uid));
         var owner = it.owner ? (d.package && it.owner === d.package ? '由本应用移入' : '归属 ' + it.owner) : '归属未知';
+        var tk = (typeof it.tk === 'string' && /^[0-9a-f]{32}$/.test(it.tk)) ? it.tk : '';
         h += '<div class="st-item"><div class="st-thumb"><img draggable="false" loading="lazy" src="' + tileThumbUrl({ id: it.uid, t: it.t }) + '" alt=""></div>' +
           '<div class="st-main"><b>' + esc(nm) + '</b>' +
           '<small>' + fmtSize(it.s || 0) + (it.p ? ' · ' + esc(it.p) : '') + '</small>' +
           '<small>' + (it.d ? esc(fullDate(it.d)) + ' · ' : '') + esc(owner) + '</small>' +
           '<small>系统到期：' + esc(fmtExpireStr(it.expires)) + '</small>' +
           '<small class="st-state">仍在回收站 · 占用存储</small></div>' +
-          '<button class="btn small" data-sys-restore="' + it.uid + '"' + (st.busy || S.busy ? ' disabled' : '') + '>恢复</button></div>';
+          '<div class="st-ops"><button class="btn small" data-sys-restore="' + it.uid + '"' + (st.busy || S.busy ? ' disabled' : '') + '>恢复</button>' +
+          (tk ? '<button class="btn small danger" data-sys-purge="' + tk + '"' + (st.busy || S.busy ? ' disabled' : '') + '>彻底删除</button>' : '') +
+          '</div></div>';
       }
       h += '</div>';
       if (items.length > limit) h += '<button class="btn block st-more" data-sys-more="1">显示更多（还有 ' + fmtNum(items.length - limit) + ' 项）</button>';
@@ -7261,6 +7278,7 @@ function cardThumbUrl(a) {
     box.innerHTML = h;
   }
   function loadSysTrash() {
+    invalidatePurgeConfirm();
     if (S.sysTrash.loading) return;
     S.sysTrash.loading = true;
     S.sysTrash.error = '';
@@ -7294,12 +7312,32 @@ function cardThumbUrl(a) {
     try { window.bridge.restoreTrash(JSON.stringify(ids)); }
     catch (e) { S.busy = false; S.sysTrash.busy = false; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
   }
+  function doPurgeSys(tk) {
+    if (S.busy || S.sysTrash.busy) return;
+    if (!window.bridge || !window.bridge.deleteTrash) { toast('当前版本不支持彻底删除'); return; }
+    S.busy = true; S.sysTrash.busy = true;
+    S.sysTrash.pendingTk = tk;
+    busyShow('等待系统确认…');
+    if (S.screen === 'sysTrash') renderSysTrash();
+    try { window.bridge.deleteTrash(tk); }
+    catch (e) { S.busy = false; S.sysTrash.busy = false; S.sysTrash.pendingTk = ''; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
+  }
   function onSysTrashClick(e) {
-    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more]') : null;
+    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more],[data-sys-purge]') : null;
     if (!t) return;
     if (t.hasAttribute('data-sys-more')) { S.sysTrash.shown = (S.sysTrash.shown || 40) + 60; renderSysTrash(); return; }
     if (t.hasAttribute('data-sys-refresh')) { loadSysTrash(); return; }
     if (S.busy || S.sysTrash.busy) return;
+    if (t.hasAttribute('data-sys-purge')) {
+      var ptk = t.getAttribute('data-sys-purge') || '';
+      var list = (S.sysTrash.data && S.sysTrash.data.items) || [];
+      var hit = null;
+      for (var j = 0; j < list.length; j++) { if (list[j] && list[j].tk === ptk) { hit = list[j]; break; } }
+      if (!hit) { toast('列表已更新，请重新读取后再试'); loadSysTrash(); return; }
+      var pnm = hit.n || ('媒体 #' + (hit.rawId != null ? hit.rawId : hit.uid));
+      confirmBox('彻底删除这一项？', '「' + pnm + '」' + fmtSize(hit.s || 0) + '。将从系统回收站彻底删除且不可恢复，也不会进入最近删除；接下来还会由系统再次确认。只处理这一项，不影响其他项目。', '继续', function () { doPurgeSys(ptk); }, 'purge');
+      return;
+    }
     var items = (S.sysTrash.data && S.sysTrash.data.items) || [];
     if (t.hasAttribute('data-sys-restore-all')) {
       if (!items.length) return;
@@ -7358,6 +7396,36 @@ function cardThumbUrl(a) {
     else if (restored > 0) toast('已恢复 ' + restored + ' 项；其余 ' + (still + missing + unknown) + ' 项仍在回收站或待核实');
     else if (still > 0) toast('恢复未生效，' + still + ' 项仍在系统回收站');
     else toast('未能确认恢复结果，请以系统回收站为准');
+  };
+  window.onPurgeResult = function (state, tk, reportJson) {
+    if (!S.sysTrash.pendingTk || tk !== S.sysTrash.pendingTk) return;
+    S.sysTrash.pendingTk = '';
+    busyHide();
+    S.busy = false; S.sysTrash.busy = false;
+    var report = null;
+    try { report = reportJson ? JSON.parse(reportJson) : null; } catch (e) { report = null; }
+    var msg = ({
+      deleted: '系统已确认，媒体库中查不到这一项了',
+      stillTrashed: '系统已返回，但这一项仍在系统回收站，请重新读取核对',
+      exists: '系统已返回，但这一项仍在相册中，请重新读取核对',
+      cancelled: '系统未允许或已取消，未执行彻底删除',
+      blocked: (report && report.note) ? report.note : '这一项已变化或已有待确认请求，未执行彻底删除',
+      stale: '列表已更新或这项确认已失效，未执行彻底删除',
+      error: (report && report.note) ? report.note : '未能发起彻底删除请求',
+      unknown: '已收到系统返回，但无法核对当前状态，请重新读取系统回收站核对'
+    })[state] || '无法确认彻底删除结果，请重新读取系统回收站核对';
+    if (state === 'deleted') {
+      if (report && report.uid != null) {
+        var k = String(report.uid);
+        var changed = false;
+        if (S.state.trash[k]) { delete S.state.trash[k]; changed = true; }
+        if (S.state.gone[k]) { delete S.state.gone[k]; changed = true; }
+        if (changed) saveState();
+      }
+      ensureLoaded({ force: true });
+    }
+    if (S.screen === 'sysTrash') { renderSysTrash(); loadSysTrash(); }
+    toast(msg);
   };
 
   // ---------- navigation ----------

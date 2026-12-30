@@ -90,6 +90,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -109,6 +110,7 @@ public class MainActivity extends Activity {
     private static final int REQ_MOVE = 1003;
     private static final int REQ_LOC_PERM = 1004;
     private static final int REQ_RESTORE = 1005;
+    private static final int REQ_PURGE = 1006;
 
     private WebView webView;
     private volatile Dialog videoDialog;
@@ -140,6 +142,10 @@ public class MainActivity extends Activity {
     private volatile String pendingTrashBefore = null;
     private volatile String pendingRestoreIds = null;
     private volatile String pendingRestoreItems = null;
+    private final Object purgeLock = new Object();
+    private final Map<String, PurgeSnapshot> purgeTokens = new HashMap<>();
+    private final SecureRandom purgeRandom = new SecureRandom();
+    private PurgeSnapshot pendingPurge = null;
     private volatile String pendingMoveIds = null;
     private volatile String pendingAlbum = null;
     private volatile boolean backIntercept = false;
@@ -1649,6 +1655,7 @@ public class MainActivity extends Activity {
             }
             JSONArray items = new JSONArray();
             long totalSize = 0;
+            synchronized (purgeLock) { purgeTokens.clear(); }
             String[] tables = {
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString(),
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()
@@ -1666,9 +1673,34 @@ public class MainActivity extends Activity {
                     MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
                     MediaStore.MediaColumns.DATE_ADDED,
                     MediaStore.MediaColumns.DATE_TAKEN,
-                    MediaStore.MediaColumns.MIME_TYPE
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    MediaStore.MediaColumns.GENERATION_ADDED
             };
             String[] proj2 = {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.DATE_TAKEN,
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    MediaStore.MediaColumns.GENERATION_ADDED
+            };
+            String[] proj3 = {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.DATE_EXPIRES,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.DATE_TAKEN,
+                    MediaStore.MediaColumns.MIME_TYPE
+            };
+            String[] proj4 = {
                     MediaStore.MediaColumns._ID,
                     MediaStore.MediaColumns.DISPLAY_NAME,
                     MediaStore.MediaColumns.SIZE,
@@ -1689,30 +1721,52 @@ public class MainActivity extends Activity {
                     try {
                         c = getContentResolver().query(base, proj, qa, null);
                     } catch (Throwable e1) {
-                        c = getContentResolver().query(base, proj2, qa, null);
+                        try {
+                            c = getContentResolver().query(base, proj2, qa, null);
+                        } catch (Throwable e2) {
+                            try {
+                                c = getContentResolver().query(base, proj3, qa, null);
+                            } catch (Throwable e3) {
+                                c = getContentResolver().query(base, proj4, qa, null);
+                            }
+                        }
                     }
                     if (c == null) { anyError = true; errText = "系统媒体库没有返回数据"; continue; }
                     while (c.moveToNext()) {
                         int iTr = colIdx(c, MediaStore.MediaColumns.IS_TRASHED);
-                        if (iTr >= 0 && !c.isNull(iTr) && c.getInt(iTr) != 1) continue;
+                        int trashed = (iTr >= 0 && !c.isNull(iTr)) ? c.getInt(iTr) : -1;
+                        if (trashed == 0) continue;
                         long rawId = colLong(c, MediaStore.MediaColumns._ID, -1L);
                         if (rawId < 0) continue;
-                        long size = colLong(c, MediaStore.MediaColumns.SIZE, 0L);
+                        long sizeKnown = colLong(c, MediaStore.MediaColumns.SIZE, -1L);
+                        long size = sizeKnown < 0 ? 0L : sizeKnown;
+                        String name = colStr(c, MediaStore.MediaColumns.DISPLAY_NAME);
+                        String volume = colStr(c, MediaStore.MediaColumns.VOLUME_NAME);
+                        String mime = colStr(c, MediaStore.MediaColumns.MIME_TYPE);
+                        long genAdded = colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L);
                         String owner = colStr(c, MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
+                        long uid = (rawId << 1) | (video ? 1L : 0L);
                         JSONObject o = new JSONObject();
-                        o.put("uid", (rawId << 1) | (video ? 1L : 0L));
+                        o.put("uid", uid);
                         o.put("t", video ? 3 : 1);
                         o.put("rawId", rawId);
-                        o.put("n", colStr(c, MediaStore.MediaColumns.DISPLAY_NAME));
+                        o.put("n", name);
                         o.put("s", size);
                         o.put("p", colStr(c, MediaStore.MediaColumns.RELATIVE_PATH));
-                        o.put("v", colStr(c, MediaStore.MediaColumns.VOLUME_NAME));
+                        o.put("v", volume);
                         o.put("owner", owner);
-                        o.put("m", colStr(c, MediaStore.MediaColumns.MIME_TYPE));
+                        o.put("m", mime);
                         o.put("expires", colLong(c, MediaStore.MediaColumns.DATE_EXPIRES, 0L));
                         long da = colLong(c, MediaStore.MediaColumns.DATE_ADDED, 0L);
                         long dt = colLong(c, MediaStore.MediaColumns.DATE_TAKEN, 0L);
                         o.put("d", dt > 0 ? dt : da * 1000L);
+                        // 只有身份快照完整时才下发一次性彻底删除标记（tk）。
+                        if (trashed == 1 && sizeKnown >= 0 && genAdded >= 0 && !name.isEmpty() && !volume.isEmpty() && !mime.isEmpty()) {
+                            String tk = newPurgeToken();
+                            PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime, genAdded);
+                            synchronized (purgeLock) { purgeTokens.put(tk, sn); }
+                            o.put("tk", tk);
+                        }
                         items.put(o);
                         totalSize += size;
                     }
@@ -1742,6 +1796,184 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
             return res.toString();
         }
+    }
+
+    // ---------- permanent delete from system trash (single item) ----------
+    private static final class PurgeSnapshot {
+        final String token;
+        final long uid;
+        final long rawId;
+        final boolean video;
+        final String volume;
+        final String name;
+        final long size;
+        final String mime;
+        final long generationAdded;
+
+        PurgeSnapshot(String token, long uid, long rawId, boolean video, String volume, String name, long size, String mime, long generationAdded) {
+            this.token = token;
+            this.uid = uid;
+            this.rawId = rawId;
+            this.video = video;
+            this.volume = volume;
+            this.name = name;
+            this.size = size;
+            this.mime = mime;
+            this.generationAdded = generationAdded;
+        }
+    }
+
+    private String newPurgeToken() {
+        byte[] b = new byte[16];
+        purgeRandom.nextBytes(b);
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < b.length; i++) sb.append(String.format(Locale.US, "%02x", b[i] & 0xFF));
+        return sb.toString();
+    }
+
+    private Uri purgeRowUri(PurgeSnapshot sn) {
+        Uri collection = sn.video ? MediaStore.Video.Media.getContentUri(sn.volume) : MediaStore.Images.Media.getContentUri(sn.volume);
+        return ContentUris.withAppendedId(collection, sn.rawId);
+    }
+
+    // 申请系统彻底删除前重读逐项身份与回收标记；返回空串表示通过，否则为拒绝原因。
+    private String verifyPurgeSnapshot(PurgeSnapshot sn) {
+        Cursor c = null;
+        try {
+            if (sn == null) return "缺少这一项的核对信息，未执行删除";
+            if (sn.rawId < 0 || sn.size < 0 || sn.generationAdded < 0
+                    || sn.name == null || sn.name.isEmpty()
+                    || sn.volume == null || sn.volume.isEmpty()
+                    || sn.mime == null || sn.mime.isEmpty()) {
+                return "这一项缺少可核对的信息，未执行删除";
+            }
+            Uri row = purgeRowUri(sn);
+            String[] proj = {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.MIME_TYPE
+            };
+            Bundle qa = new Bundle();
+            qa.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            c = getContentResolver().query(row, proj, qa, null);
+            if (c == null) return "无法重新核对这一项的状态，未执行删除";
+            if (!c.moveToFirst()) return "这一项已不在系统回收站中，未执行删除";
+            int iTr = colIdx(c, MediaStore.MediaColumns.IS_TRASHED);
+            if (iTr < 0 || c.isNull(iTr) || c.getInt(iTr) != 1) return "这一项已不在系统回收站中，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns._ID, -1L) != sn.rawId) return "媒体标识已变化，未执行删除";
+            if (!sn.name.equals(colStr(c, MediaStore.MediaColumns.DISPLAY_NAME))) return "文件名已变化，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns.SIZE, -1L) != sn.size) return "文件大小已变化，未执行删除";
+            if (!sn.volume.equals(colStr(c, MediaStore.MediaColumns.VOLUME_NAME))) return "存储卷已变化，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L) != sn.generationAdded) return "媒体版本已变化，未执行删除";
+            if (!sn.mime.equals(colStr(c, MediaStore.MediaColumns.MIME_TYPE))) return "媒体类型已变化，未执行删除";
+            return "";
+        } catch (Throwable t) {
+            Log.w(TAG, "verifyPurgeSnapshot failed", t);
+            return "无法重新核对这一项的状态，未执行删除";
+        } finally {
+            if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    // 系统确认后重查同一媒体记录：仅将「MATCH_INCLUDE 查询成功且已无记录」判为 deleted。
+    private String verifyAfterPurge(PurgeSnapshot sn) {
+        Cursor c = null;
+        try {
+            Uri row = purgeRowUri(sn);
+            String[] proj = { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED };
+            Bundle qa = new Bundle();
+            qa.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            c = getContentResolver().query(row, proj, qa, null);
+            if (c == null) return "unknown";
+            if (!c.moveToFirst()) return "deleted";
+            int iTr = colIdx(c, MediaStore.MediaColumns.IS_TRASHED);
+            if (iTr < 0 || c.isNull(iTr)) return "unknown";
+            int tv = c.getInt(iTr);
+            if (tv == 1) return "stillTrashed";
+            if (tv == 0) return "exists";
+            return "unknown";
+        } catch (Throwable t) {
+            Log.w(TAG, "verifyAfterPurge failed", t);
+            return "unknown";
+        } finally {
+            if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private void doPurge(String token) {
+        final String tk = token == null ? "" : token;
+        final PurgeSnapshot sn;
+        synchronized (purgeLock) {
+            sn = purgeTokens.remove(tk);
+            if (sn == null) {
+                notifyPurge("stale", tk, null, "列表已更新或该确认已失效，请重新读取后再试");
+                return;
+            }
+            if (pendingPurge != null) {
+                notifyPurge("blocked", tk, sn, "上一项彻底删除请求尚未结束，本次未执行");
+                return;
+            }
+            pendingPurge = sn;
+        }
+        final String why = verifyPurgeSnapshot(sn);
+        if (!why.isEmpty()) {
+            synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+            notifyPurge("blocked", tk, sn, why);
+            return;
+        }
+        final Uri rowUri;
+        try {
+            rowUri = purgeRowUri(sn);
+        } catch (Throwable t) {
+            Log.e(TAG, "purge uri failed", t);
+            synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+            notifyPurge("error", tk, sn, "无法定位这一项，未执行删除");
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!resumed || isFinishing() || isDestroyed()) {
+                    synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+                    notifyPurge("blocked", tk, sn, "应用不在前台，未执行彻底删除");
+                    return;
+                }
+                try {
+                    PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), Collections.singletonList(rowUri));
+                    startIntentSenderForResult(pi.getIntentSender(), REQ_PURGE, null, 0, 0, 0);
+                } catch (Throwable e) {
+                    Log.e(TAG, "purge request failed", e);
+                    synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+                    notifyPurge("error", tk, sn, "未能发起彻底删除请求");
+                }
+            }
+        });
+    }
+
+    private void notifyPurge(String state, String token, PurgeSnapshot sn, String note) {
+        JSONObject report = new JSONObject();
+        try {
+            report.put("state", state == null ? "unknown" : state);
+            report.put("time", System.currentTimeMillis());
+            if (sn != null) {
+                report.put("uid", sn.uid);
+                report.put("n", sn.name);
+                report.put("s", sn.size);
+            }
+            if (note != null && !note.isEmpty()) report.put("note", note);
+        } catch (Throwable ignored) {}
+        final String js = "window.onPurgeResult && window.onPurgeResult(" + JSONObject.quote(state == null ? "unknown" : state) + ","
+                + JSONObject.quote(token == null ? "" : token) + ","
+                + JSONObject.quote(report.toString()) + ")";
+        if (webView == null) return;
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+            }
+        });
     }
 
     private void doRestore(final String idsJson) {
@@ -2021,6 +2253,29 @@ public class MainActivity extends Activity {
                         notifyRestore(true, ids == null ? "[]" : ids, report);
                     }
                 }, "RestoreVerify").start();
+            }
+        } else if (requestCode == REQ_PURGE) {
+            final PurgeSnapshot sn;
+            synchronized (purgeLock) {
+                sn = pendingPurge;
+                pendingPurge = null;
+            }
+            if (sn == null) {
+                notifyPurge("unknown", "", null, "应用状态已变化，无法确认彻底删除结果，请重新读取系统回收站核对");
+            } else if (resultCode != RESULT_OK) {
+                notifyPurge("cancelled", sn.token, sn, "系统未允许或已取消，未执行彻底删除");
+            } else {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        String state = verifyAfterPurge(sn);
+                        String note;
+                        if ("deleted".equals(state)) note = "系统已确认请求，媒体库当前查不到这一项";
+                        else if ("stillTrashed".equals(state)) note = "系统已返回，但这一项仍在系统回收站";
+                        else if ("exists".equals(state)) note = "系统已返回，但这一项仍在相册中";
+                        else note = "已收到系统返回，但无法核对当前状态，请重新读取系统回收站核对";
+                        notifyPurge(state, sn.token, sn, note);
+                    }
+                }, "PurgeVerify").start();
             }
         } else if (requestCode == REQ_MOVE) {
             final String ids = pendingMoveIds;
@@ -3241,6 +3496,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void restoreTrash(String idsJson) {
             doRestore(idsJson);
+        }
+
+        @JavascriptInterface
+        public void deleteTrash(String token) {
+            doPurge(token);
         }
 
         @JavascriptInterface
