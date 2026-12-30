@@ -3067,6 +3067,7 @@ function cardThumbUrl(a) {
     var dt = new Date(a.d || 0);
     var y = dt.getFullYear(), m = dt.getMonth() + 1, d = dt.getDate();
     var prefix = ago > 0 ? (ago + ' 年前') : '不久之前';
+    var showInfo = S.prefs.showInfo !== false;
     var html = '<div class="mem-stage">';
     html += '<div class="mem-paper tone-' + (m - 1) % 5 + '">' +
       '<div class="mem-hint mem-hint-keep">↓ 保留</div>' +
@@ -3076,8 +3077,12 @@ function cardThumbUrl(a) {
         '<img draggable="false" src="' + previewThumbUrl(a) + '" alt="">' +
         '<span class="mem-pill">' + (a.t === 'v' ? ('视频 ' + fmtDur(a.du)) : (a.sc ? '截图' : '照片')) + '</span>' +
       '</button>' +
-      '<div class="mem-caption">' + esc(a.n) + '</div>' +
-      '<div class="mem-sub">' + fmtSize(a.s) + (a.b ? ' · ' + esc(a.b) : '') + '</div>' +
+      (showInfo
+        ? '<div class="mem-info">' +
+            '<div class="mem-date-line">' + esc(cardDateText(a)) + '</div>' +
+            '<div class="mem-sub" data-mem-meta="' + a.id + '">' + esc(cardMetaLine(a)) + '</div>' +
+          '</div>'
+        : '') +
       '</div>';
     html += '<div class="mem-gesture-tip">上滑待删 · 下滑保留 · 点图看大图</div>';
     if (mode === 'today' && list.length > 1) {
@@ -3096,6 +3101,7 @@ function cardThumbUrl(a) {
     box.innerHTML = html;
     var paper = box.querySelector('.mem-paper');
     if (paper) bindMemorySwipe(paper, a);
+    if (showInfo) requestLocation(a, true);
   }
 
   function flyMemoryOut(el, action, vx, vy) {
@@ -4456,13 +4462,32 @@ function cardThumbUrl(a) {
     if (top) requestLocation(top);
     if (S.infoTarget) requestLocation(S.infoTarget, true);
     if (S.previewAsset) requestLocation(S.previewAsset, true);
+    requestCurrentMemoryLocation(true);
     refreshLocUIAll();
   };
+  function currentMemoryAsset() {
+    if (S.screen !== 'memory') return null;
+    var box = $('memoryContent');
+    var photo = box ? box.querySelector('.mem-paper .mem-photo[data-mem-open]') : null;
+    if (!photo) return null;
+    var id = photo.getAttribute('data-mem-open');
+    if (S.byId && S.byId[id]) return S.byId[id];
+    var l = (S.memory && S.memory.list) || [];
+    for (var i = 0; i < l.length; i++) if (l[i] && String(l[i].id) === String(id)) return l[i];
+    return null;
+  }
+  function requestCurrentMemoryLocation(force) {
+    if (!S.prefs || S.prefs.showInfo === false) return;
+    var a = currentMemoryAsset();
+    if (a) requestLocation(a, !!force);
+  }
   function refreshLocUIAll() {
     var top = topDeckAsset();
     if (top) refreshLocUI(top.id);
     if (S.infoTarget) refreshLocUI(S.infoTarget.id);
     if (S.previewAsset) refreshLocUI(S.previewAsset.id);
+    var mem = currentMemoryAsset();
+    if (mem) refreshLocUI(mem.id);
   }
   function maybeAskLocPerm() {
     if (!S.prefs || !S.prefs.locNet || S.perm === 'none') return;
@@ -4477,6 +4502,7 @@ function cardThumbUrl(a) {
         S.locPending = {};
         var t = topDeckAsset();
         if (t) requestLocation(t);
+        requestCurrentMemoryLocation(true);
         refreshLocUIAll();
       });
     }
@@ -4521,6 +4547,15 @@ function cardThumbUrl(a) {
     if (S.infoTarget && String(S.infoTarget.id) === key && sheetVisible('infoSheet')) renderInfoSheet(S.infoTarget);
     if (S.previewAsset && String(S.previewAsset.id) === key && $('preview') && !$('preview').classList.contains('hidden')) {
       if ($('pvMeta')) $('pvMeta').textContent = summaryMeta(S.previewAsset);
+    }
+    if (S.screen === 'memory' && S.prefs.showInfo !== false) {
+      var mBox = $('memoryContent');
+      var mPhoto = mBox ? mBox.querySelector('.mem-paper .mem-photo[data-mem-open]') : null;
+      var mMeta = mBox ? mBox.querySelector('.mem-paper [data-mem-meta]') : null;
+      if (mPhoto && mMeta && String(mPhoto.getAttribute('data-mem-open')) === key) {
+        var mAsset = (S.byId && S.byId[id]) ? S.byId[id] : (S.memory && S.memory.list ? S.memory.list.filter(function (x) { return x && String(x.id) === key; })[0] : null);
+        if (mAsset) mMeta.textContent = cardMetaLine(mAsset);
+      }
     }
   }
   function updateHintTip() {
