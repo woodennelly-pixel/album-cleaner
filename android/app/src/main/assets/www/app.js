@@ -35,11 +35,12 @@
     previewList: [],
     previewIndex: 0,
     previewSource: '',
-    memory: { mode: 'random', list: [], idx: 0, lastId: 0 },
+    memory: { mode: 'random', list: [], idx: 0, lastId: 0, viewId: 0, shownId: 0, drag: null },
     deckPos: 0,
     deckReset: false,
     cardAnim: false,
     albumTarget: null,
+    albumTargetGen: -1,
     albumSearch: '',
     confirmFn: null,
     confirmKind: '',
@@ -823,6 +824,7 @@ function cardThumbUrl(a) {
     function finish(e) {
       if (!dragging || e.pointerId !== pid) return;
       dragging = false;
+      pid = null;
       S.deckTouching = false;
       var dt = performance.now() - t0;
       var v = velocity();
@@ -843,13 +845,22 @@ function cardThumbUrl(a) {
       var px = x + Motion.project(v.vx);
       var vertical = Math.abs(y) > Math.abs(x) * 0.8 && Math.abs(py) >= Math.abs(px);
       if (vertical && Math.abs(y) > 24 && Math.abs(py) > THRESH) {
-        finalizeSwipe(py < 0 ? 'trash' : 'keep', el, a, x, y, v.vx, v.vy);
+        if (!finalizeSwipe(py < 0 ? 'trash' : 'keep', el, a, x, y, v.vx, v.vy)) {
+          springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+        }
         return;
       }
       springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
     }
     el.addEventListener('pointerup', finish);
     el.addEventListener('pointercancel', function (e) {
+      if (!dragging || e.pointerId !== pid) return;
+      dragging = false; pid = null;
+      S.deckTouching = false;
+      if (prevEl) removePrev();
+      springTo(0, 0, 0, 0, 1.0, 0.34);
+    });
+    el.addEventListener('lostpointercapture', function (e) {
       if (!dragging || e.pointerId !== pid) return;
       dragging = false; pid = null;
       S.deckTouching = false;
@@ -1576,8 +1587,11 @@ function cardThumbUrl(a) {
   }
 
   function openAlbumSheet(target) {
-    S.albumTarget = target || topDeckAsset() || null;
-    if (!S.albumTarget) { toast('先选一张照片'); return; }
+    var a = target || topDeckAsset() || null;
+    var why = albumTargetBlockReason(a);
+    if (why) { toast(why); return false; }
+    S.albumTarget = a;
+    S.albumTargetGen = S.liveScanGen;
     S.albumSearch = '';
     $('albumSearch').value = '';
     $('albumNewInput').value = '';
@@ -1585,12 +1599,22 @@ function cardThumbUrl(a) {
     renderAlbumList();
     if (sheetCtl.album) sheetCtl.album.open();
     else { $('albumSheet').classList.remove('hidden'); syncBack(); }
+    return true;
+  }
+
+  function albumTargetBlockReason(a) {
+    if (!a) return '先选一张照片';
+    if (!validAccessible(a)) return '这张内容已不可访问';
+    if (isCompanionVideo(a)) return '实况附片仅供预览';
+    if (liveInfoUncertain(a)) return '实况信息尚未确认，请稍后再试';
+    return '';
   }
 
   function closeAlbumSheet() {
     if (sheetCtl.album) sheetCtl.album.close();
     else { $('albumSheet').classList.add('hidden'); syncBack(); }
     S.albumTarget = null;
+    S.albumTargetGen = -1;
   }
 
   function pendingAlbumCounts() {
@@ -1843,9 +1867,9 @@ function cardThumbUrl(a) {
     $('infoBody').innerHTML = infoRowsHtml(a);
   }
   function openLiveCompanion(a) {
-    if (a && a.t === 'i' && a.liveVid != null &&
-        !Object.prototype.hasOwnProperty.call(S.liveCache || {}, String(a.id))) {
-      resolveLiveInfo(a, { retry: false });
+    if (a && a.t === 'i' && a.liveVid != null) {
+      if (liveInfoUncertain(a)) resolveLiveInfo(a, { retry: true });
+      if (liveInfoUncertain(a)) { toast('实况信息尚未确认，请稍后再试'); return; }
     }
     var v = liveCompanionOf(a);
     if (!v) { toast('没有可用的实况附片'); return; }
@@ -3052,6 +3076,9 @@ function cardThumbUrl(a) {
   function renderMemory() {
     var box = $('memoryContent');
     if (!box) return;
+    if (S.memory.drag) cancelMemoryDrag();
+    S.memory.viewId = (S.memory.viewId || 0) + 1;
+    var prevShown = S.memory.shownId || 0;
     var mode = S.memory.mode === 'today' ? 'today' : 'random';
     $('memoryTitle').textContent = mode === 'today' ? '那年今日' : '回忆盲盒';
     var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x) && !isCompanionVideo(x); });
@@ -3060,6 +3087,7 @@ function cardThumbUrl(a) {
       if ((S.memory.idx || 0) >= list.length) S.memory.idx = 0;
     }
     if (!list.length) {
+      S.memory.shownId = 0;
       var emptyToday = mode === 'today';
       var cleared = !!S.memory.cleared;
       var emptyTitle = emptyToday
@@ -3077,10 +3105,16 @@ function cardThumbUrl(a) {
       return;
     }
     var idx = S.memory.idx || 0;
+    if (prevShown) {
+      for (var si = 0; si < list.length; si++) {
+        if (list[si].id === prevShown) { idx = si; break; }
+      }
+    }
     if (idx < 0) idx = 0;
     if (idx >= list.length) idx = list.length - 1;
     S.memory.idx = idx;
     var a = list[idx];
+    S.memory.shownId = a.id;
     var ago = yearsAgo(a.d);
     var dt = new Date(a.d || 0);
     var y = dt.getFullYear(), m = dt.getMonth() + 1, d = dt.getDate();
@@ -3120,6 +3154,15 @@ function cardThumbUrl(a) {
     var paper = box.querySelector('.mem-paper');
     if (paper) bindMemorySwipe(paper, a);
     if (showInfo) requestLocation(a, true);
+  }
+
+  function cancelMemoryDrag() {
+    var d = S.memory && S.memory.drag;
+    if (!d) return;
+    S.memory.drag = null;
+    if (typeof d.cancel === 'function') {
+      try { d.cancel(); } catch (e) {}
+    }
   }
 
   function flyMemoryOut(el, action, vx, vy) {
@@ -3172,6 +3215,7 @@ function cardThumbUrl(a) {
   function bindMemorySwipe(el, a) {
     var x = 0, y = 0;
     var pid = null, dragging = false, moved = false, t0 = 0, sx = 0, sy = 0;
+    var dragToken = null;
     var hist = [];
     var xSpring = null, ySpring = null;
     var hintTrash = el.querySelector('.mem-hint-trash');
@@ -3229,19 +3273,29 @@ function cardThumbUrl(a) {
     function cleanup() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    }
+
+    function cancelActive() {
+      dragging = false; pid = null;
+      dragToken = null;
+      if (S.memory && S.memory.drag && S.memory.drag.el === el) S.memory.drag = null;
+      cleanup();
+      stopSprings();
+      if (el.isConnected) springTo(0, 0, 0, 0, 1, 0.34);
     }
 
     function onCancel(e) {
       if (!dragging || (e && e.pointerId !== pid)) return;
-      dragging = false; pid = null;
-      cleanup();
-      springTo(0, 0, 0, 0, 1, 0.34);
+      cancelActive();
     }
 
     function onUp(e) {
       if (!dragging || e.pointerId !== pid) return;
+      var tok = dragToken;
       dragging = false; pid = null;
+      dragToken = null;
+      if (S.memory && S.memory.drag === tok) S.memory.drag = null;
       cleanup();
       var dt = performance.now() - t0;
       var v = velocity();
@@ -3254,8 +3308,15 @@ function cardThumbUrl(a) {
       var px = x + Motion.project(v.vx);
       var vertical = Math.abs(y) > Math.abs(x) * 0.8 && Math.abs(py) >= Math.abs(px);
       if (vertical && Math.abs(y) > 24 && Math.abs(py) > THRESH) {
+        if (!tok || tok.id !== a.id || tok.viewId !== S.memory.viewId || tok.gen !== S.liveScanGen ||
+            !el.isConnected || S.screen !== 'memory' || S.byId[a.id] !== a || !validAccessible(a) || S.busy) {
+          stopSprings();
+          if (el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+          return;
+        }
         stopSprings();
-        finalizeMemorySwipe(el, a, py < 0 ? 'trash' : 'keep', x, y, v.vx, v.vy);
+        var done = finalizeMemorySwipe(el, a, py < 0 ? 'trash' : 'keep', x, y, v.vx, v.vy);
+        if (!done && el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
         return;
       }
       springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
@@ -3264,8 +3325,11 @@ function cardThumbUrl(a) {
     el.addEventListener('pointerdown', function (e) {
       if (S.busy || e.button === 2) return;
       if (e.target.closest('.mem-actions, .mem-clean, .mem-pager, .memory-empty')) return;
+      if (S.memory.drag) cancelMemoryDrag();
       stopSprings();
       dragging = true; moved = false; pid = e.pointerId;
+      dragToken = { id: a.id, viewId: S.memory.viewId, gen: S.liveScanGen, el: el, cancel: cancelActive };
+      S.memory.drag = dragToken;
       sx = e.clientX - x; sy = e.clientY - y;
       t0 = performance.now();
       h = el.offsetHeight || h;
@@ -3274,11 +3338,16 @@ function cardThumbUrl(a) {
       window.addEventListener('pointermove', onMove, { passive: true });
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
+      try { el.setPointerCapture(pid); } catch (err) {}
+    });
+    el.addEventListener('lostpointercapture', function (e) {
+      if (dragging && e.pointerId === pid) cancelActive();
     });
   }
 
   function onMemoryClick(e) {
     if (performance.now() < (S.memSuppressClick || 0)) { e.preventDefault(); return; }
+    S.memory.shownId = 0;
     if (e.target.closest('[data-mem-random]')) { openMemory('random'); return; }
     if (e.target.closest('[data-mem-back]')) { goBack(); return; }
     var openBtn = e.target.closest('[data-mem-open]');
@@ -3507,15 +3576,17 @@ function cardThumbUrl(a) {
       ids: ids,
       sig: JSON.stringify(parts),
       perm: S.perm,
+      liveGen: S.liveScanGen,
       hasCompanion: items.some(isCompanionVideo),
       hasUncertain: items.some(liveInfoUncertain)
     };
   }
   function trashConfirmStillValid(snap) {
     if (!snap || snap.hasCompanion || snap.hasUncertain || S.busy) return false;
+    if (snap.liveGen !== S.liveScanGen) return false;
     if (S.perm === 'none' || S.perm !== snap.perm) return false;
     var cur = trashConfirmSnapshot();
-    return !cur.hasCompanion && !cur.hasUncertain && cur.perm === snap.perm && cur.ids.length === snap.ids.length && cur.sig === snap.sig;
+    return !cur.hasCompanion && !cur.hasUncertain && cur.perm === snap.perm && cur.liveGen === snap.liveGen && cur.ids.length === snap.ids.length && cur.sig === snap.sig;
   }
   function invalidateTrashConfirm() {
     if (S.confirmKind === 'trash' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
@@ -3657,7 +3728,7 @@ function cardThumbUrl(a) {
     var a = topDeckAsset();
     if (!a) return;
     if (S.sliderDrag || S.sliderPreview != null) return;
-    if (action === 'archive') { haptic(8); openAlbumSheet(a); return; }
+    if (action === 'archive') { if (openAlbumSheet(a)) haptic(8); return; }
     if (S.busy || S.cardAnim || S.decisionLock) return;
     var el = $('card0');
     if (!el) return;
@@ -3947,6 +4018,11 @@ function cardThumbUrl(a) {
     try { localStorage.setItem(LS_STATE, JSON.stringify(S.state)); return true; } catch (e) { return false; }
   }
   function indexAssets() {
+    if (S.memory && S.memory.drag) cancelMemoryDrag();
+    if (S.memory) {
+      S.memory.viewId = (S.memory.viewId || 0) + 1;
+      S.memory.shownId = 0;
+    }
     S.byId = {};
     S.liveCache = {};
     S.liveFailed = {};
@@ -4411,26 +4487,33 @@ function cardThumbUrl(a) {
     if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) return S.liveCache[k] || null;
     if (!S.liveFailed) S.liveFailed = {};
     if (S.liveFailed[k] && !(opts && opts.retry)) return null;
-    var info = null, ok = false;
+    var info = null, answered = false;
     if (window.bridge && window.bridge.liveInfo) {
       try {
         var raw = window.bridge.liveInfo(a.id);
-        if (raw) {
+        if (raw != null && raw !== '') {
+          answered = true;
           if (typeof raw === 'string') {
-            try { info = JSON.parse(raw); } catch (e) { info = { live: true }; }
+            try { info = JSON.parse(raw); } catch (e) { info = null; }
           } else if (typeof raw === 'object') info = raw;
-          else info = { live: true };
         }
-        ok = true;
-      } catch (e) { ok = false; }
-    } else {
-      ok = true;
+      } catch (e) { answered = false; info = null; }
     }
-    if (!ok) { S.liveFailed[k] = true; return null; }
-    if (!info || !info.live) info = null;
-    S.liveCache[k] = info || false;
+    if (!answered || !livePairedInfoValid(a, info)) {
+      S.liveFailed[k] = true;
+      return null;
+    }
+    S.liveCache[k] = info;
     delete S.liveFailed[k];
     return info;
+  }
+  function livePairedInfoValid(a, info) {
+    if (!a || !info || info.live !== true) return false;
+    if (info.source === 'embedded') return Number(info.size) > 0;
+    if (info.source !== 'paired') return false;
+    if (String(info.companionId) !== String(a.liveVid)) return false;
+    var v = S.byId ? S.byId[a.liveVid] : null;
+    return !!(v && v.t === 'v' && String(v.liveOf) === String(a.id));
   }
   function isLiveAsset(a) {
     return !!resolveLiveInfo(a);
@@ -4467,19 +4550,12 @@ function cardThumbUrl(a) {
   }
   function guardUncertainLive(a, action) {
     if (!a || (action !== 'trash' && action !== 'keep')) return true;
-    if (a.t === 'v') {
-      if (isCompanionVideo(a)) { toast('实况附片仅供预览'); return false; }
-      if (!liveInfoUncertain(a)) return true;
-      var owner = livePairOwnerOf(a);
-      if (owner) resolveLiveInfo(owner, { retry: true });
+    var owner = livePairOwnerOf(a);
+    if (owner && liveInfoUncertain(a)) {
+      resolveLiveInfo(owner, { retry: true });
       if (liveInfoUncertain(a)) { toast('实况信息尚未确认，请稍后再试'); return false; }
-      if (isCompanionVideo(a)) { toast('实况附片仅供预览'); return false; }
-      return true;
     }
-    if (action !== 'trash' || !liveInfoUncertain(a)) return true;
-    var photoOwner = livePairOwnerOf(a);
-    if (photoOwner) resolveLiveInfo(photoOwner, { retry: true });
-    if (liveInfoUncertain(a)) { toast('实况信息尚未确认，请稍后再试'); return false; }
+    if (a.t === 'v' && isCompanionVideo(a)) { toast('实况附片仅供预览'); return false; }
     return true;
   }
   function isCompanionVideo(a) {
@@ -4503,6 +4579,8 @@ function cardThumbUrl(a) {
   }
   function liveRefreshBlocked() {
     if (S.cardAnim || S.decisionLock || S.deckTouching || S.sliderDrag || S.sliderPreview != null || S.busy) return true;
+    if (S.memory && S.memory.drag) return true;
+    if (sheetVisible('albumSheet')) return true;
     var pv = $('preview');
     if (pv && !pv.classList.contains('hidden')) return true;
     var fly = $('flyLayer');
@@ -4510,14 +4588,15 @@ function cardThumbUrl(a) {
     return false;
   }
   function applyLiveScanRefresh() {
-    if (S.screen === 'trash') invalidateTrashConfirm();
+    if (S.deep && S.deep.ready && S.deep.status !== 'scanning') deepRebuildCats();
+    S.liveScanSettled = true;
     recomputeDeck();
     if (S.screen === 'deck') renderDeck();
     else if (S.screen === 'similar') renderSimilar();
     else if (S.screen === 'memory') renderMemory();
     else if (S.screen === 'stats') renderStats();
+    else if (S.screen === 'trash') renderTrash();
     else if (S.screen === 'deep' && S.deep && S.deep.status !== 'scanning') renderDeep();
-    S.liveScanSettled = true;
   }
   function scheduleLiveScanRefresh(gen) {
     if (S.liveRefreshTimer) return;
@@ -4985,16 +5064,18 @@ function cardThumbUrl(a) {
     toast('没有可撤销的操作');
   }
   function finalizeMemorySwipe(el, a, action, x, y, vx, vy) {
-    if (S.busy) return;
+    if (S.busy) return false;
+    if (S.screen !== 'memory') return false;
     var cur = validAccessible(a);
-    if (!cur) { toast('内容已不可访问'); S.memory.list = []; renderMemory(); return; }
-    if (!guardUncertainLive(cur, action)) return;
-    if (!applyDecision(cur, action)) { toast('保存失败，请重试'); return; }
+    if (!cur) { toast('内容已不可访问'); S.memory.list = []; renderMemory(); return false; }
+    if (!guardUncertainLive(cur, action)) return false;
+    if (!applyDecision(cur, action)) { toast('保存失败，请重试'); return false; }
     haptic(action === 'trash' ? 14 : 10);
     S.memSuppressClick = performance.now() + 600;
     flyMemoryOut(el, action, vx, vy);
     recomputeDeck();
     memoryAfterDecision(cur);
+    return true;
   }
 
   // ---- preview ----
@@ -5214,6 +5295,8 @@ function cardThumbUrl(a) {
     }
     if (act === 'album') {
       if (S.state.trash[a.id]) { toast('先恢复到待整理再归档'); return; }
+      var why = albumTargetBlockReason(a);
+      if (why) { toast(why); return; }
       closePreview();
       openAlbumSheet(a);
       return;
@@ -5959,8 +6042,9 @@ function cardThumbUrl(a) {
     if (!b || b.disabled) return;
     var key = b.getAttribute('data-album');
     var a = S.albumTarget;
+    var gen = S.albumTargetGen;
     closeAlbumSheet();
-    fileAsset(a, key);
+    fileAsset(a, key, gen);
   }
   function onAlbumNew() {
     var raw = ($('albumNewInput').value || '').trim();
@@ -5968,24 +6052,31 @@ function cardThumbUrl(a) {
     var name = sanitizeAlbumName(raw);
     if (!name) { toast('相册名无效'); return; }
     var a = S.albumTarget;
+    var gen = S.albumTargetGen;
     closeAlbumSheet();
-    fileAsset(a, name);
+    fileAsset(a, name, gen);
   }
-  function fileAsset(a, album) {
-    if (!a) { toast('先选一张照片'); return; }
-    if (S.busy) return;
+  function fileAsset(a, album, gen) {
+    if (!a) { toast('先选一张照片'); return false; }
+    if (S.busy) return false;
+    if (gen !== S.liveScanGen) { toast('相册或媒体状态已变化，请重新选择'); return false; }
+    if (S.byId[a.id] !== a) { toast('页面内容已更新，请重新打开归档'); return false; }
+    var why = albumTargetBlockReason(a);
+    if (why) { toast(why); return false; }
     if (!validAccessible(a)) { toast('这张内容已不可访问'); return; }
     var target;
     if (album && /^(p:|d:|n:)/.test(String(album))) target = albumPathFor(album);
     else target = sanitizeAlbumName(album);
-    if (!target) { toast('相册名无效'); return; }
+    if (!target) { toast('相册名无效'); return false; }
     S.busy = true;
     busyShow('等待系统授权…');
     try {
       window.bridge.moveToAlbum(JSON.stringify([a.id]), target);
     } catch (e) {
       S.busy = false; busyHide(); toast('调用失败');
+      return false;
     }
+    return true;
   }
 
   // ---------- similar content (P1-04, P1-06, P2-10) ----------
@@ -6773,6 +6864,7 @@ function cardThumbUrl(a) {
       return;
     }
     var vmap = trashVerifyMap(), html = '', companions = 0, uncertain = 0;
+    var waiting = !S.liveScanSettled && !S.liveScanDone;
     for (var i = 0; i < t.items.length; i++) {
       var a = t.items[i];
       var g = vmap[String(a.id)];
@@ -6782,7 +6874,7 @@ function cardThumbUrl(a) {
         flag = '实况附片' + (flag ? ' · ' + flag : '');
       } else if (liveInfoUncertain(a)) {
         uncertain++;
-        flag = '实况确认中' + (flag ? ' · ' + flag : '');
+        flag = (waiting ? '实况确认中' : '实况信息未能确认') + (flag ? ' · ' + flag : '');
       }
       html += '<div class="tile" data-id="' + a.id + '">' +
         (flag ? '<span class="tile-flag">' + esc(flag) + '</span>' : '') +
@@ -6798,8 +6890,13 @@ function cardThumbUrl(a) {
         $('trashNote').textContent = '移除附片可能让实况照片失去动态画面。请先点标有「实况附片」的缩略图上的「恢复」，再核对其余项目。' +
           (uncertain ? ' 另有项目正在确认实况信息，完成后会自动刷新。' : '');
       } else {
-        $('trashEmptyBtn').textContent = '请等待实况信息确认 · ' + fmtNum(uncertain) + ' 项';
-        $('trashNote').textContent = '正在确认实况信息，请稍候；确认完成后页面会自动刷新，再核对并清空待删箱。';
+        if (waiting) {
+          $('trashEmptyBtn').textContent = '请等待实况信息确认 · ' + fmtNum(uncertain) + ' 项';
+          $('trashNote').textContent = '正在确认实况信息，请稍候；确认完成后页面会自动刷新，再核对并清空待删箱。';
+        } else {
+          $('trashEmptyBtn').textContent = '实况信息未能确认 · ' + fmtNum(uncertain) + ' 项';
+          $('trashNote').textContent = '实况信息读取失败或格式不符，暂时不能清空待删箱；请稍后重新进入本页重试。';
+        }
       }
       $('trashNote').classList.remove('hidden');
       return;
@@ -7482,6 +7579,9 @@ function cardThumbUrl(a) {
   // ---------- memory: today set consistency (P2-06) ----------
 
   function openMemory(mode) {
+    S.memory.drag = null;
+    S.memory.shownId = 0;
+    S.memory.viewId = (S.memory.viewId || 0) + 1;
     S.memory.mode = mode === 'today' ? 'today' : 'random';
     S.memory.idx = 0;
     S.memory.cleared = false;
@@ -8174,6 +8274,7 @@ function cardThumbUrl(a) {
 
   function showScreen(name, opts) {
     opts = opts || {};
+    if (S.memory && S.memory.drag) cancelMemoryDrag();
     var prev = S.screen;
     if (prev === name) {
       updateTabbar(); updateHeader(); syncBack(); applySystemBars(); applyKeepAwake();
@@ -8324,8 +8425,15 @@ function cardThumbUrl(a) {
     el = $('randomMonthBtn'); if (el) el.addEventListener('click', function () { haptic(6); randomStartMonth(); });
     el = $('scopeCount'); if (el) el.addEventListener('click', openRangeInfo);
     el = $('deckPosTrack'); if (el) bindSlider(el);
-    window.addEventListener('blur', function () { if (S.sliderDrag) sliderCancelDrag(); });
-    document.addEventListener('visibilitychange', function () { if (document.hidden && S.sliderDrag) sliderCancelDrag(); });
+    window.addEventListener('blur', function () {
+      if (S.sliderDrag) sliderCancelDrag();
+      if (S.memory && S.memory.drag) cancelMemoryDrag();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) return;
+      if (S.sliderDrag) sliderCancelDrag();
+      if (S.memory && S.memory.drag) cancelMemoryDrag();
+    });
     el = $('actionTrash'); if (el) el.addEventListener('click', function () { deckAction('trash'); });
     el = $('actionArchive'); if (el) el.addEventListener('click', function () { deckAction('archive'); });
     el = $('actionKeep'); if (el) el.addEventListener('click', function () { deckAction('keep'); });
