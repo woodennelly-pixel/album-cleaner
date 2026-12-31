@@ -3124,7 +3124,19 @@ function cardThumbUrl(a) {
     var prevShown = S.memory.shownId || 0;
     var mode = S.memory.mode === 'today' ? 'today' : 'random';
     $('memoryTitle').textContent = mode === 'today' ? '那年今日' : '回忆盲盒';
-    var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x) && !isFoldedForDisplay(x); });
+    var prevList = S.memory.list || [];
+    var list = prevList.filter(function (x) { return x && !isProcessed(x) && !isFoldedForDisplay(x); });
+    var removedByFold = prevList.length > 0 && prevList.every(function (x) {
+      return x && !isProcessed(x) && S.liveScanSettled && isFoldedForDisplay(x);
+    });
+    if (mode === 'random' && !list.length && removedByFold) {
+      var replacement = pickRandomOldAsset();
+      if (replacement && !isProcessed(replacement) && !isFoldedForDisplay(replacement)) {
+        S.memory.list = list = [replacement];
+        S.memory.idx = 0;
+        S.memory.lastId = replacement.id;
+      }
+    }
     if (list.length !== (S.memory.list || []).length) {
       S.memory.list = list;
       if ((S.memory.idx || 0) >= list.length) S.memory.idx = 0;
@@ -4577,6 +4589,7 @@ function cardThumbUrl(a) {
     if (!S.liveRaw) S.liveRaw = {};
     S.liveRaw[k] = info;
     delete S.liveFailed[k];
+    if (opts && opts.retry && S.liveScanSettled && info.source === 'paired') scheduleLiveScanRefresh(S.liveScanGen);
     return info;
   }
   function livePairedInfoValid(a, info) {
