@@ -151,6 +151,8 @@ public class MainActivity extends Activity {
     private volatile String pendingTrashBefore = null;
     private volatile String pendingRestoreIds = null;
     private volatile String pendingRestoreItems = null;
+    private volatile String pendingTrashBindings = null;
+    private volatile String pendingRestoreBindings = null;
     private final Object purgeLock = new Object();
     private final Map<String, PurgeSnapshot> purgeTokens = new HashMap<>();
     private final Map<String, List<PurgeSnapshot>> purgeBatches = new HashMap<>();
@@ -1746,6 +1748,7 @@ public class MainActivity extends Activity {
 
     private void rejectTrash(String ids) {
         checkingTrash.set(false);
+        pendingTrashBindings = null;
         notifyTrash(false, ids, null);
     }
 
@@ -1760,6 +1763,7 @@ public class MainActivity extends Activity {
             ArrayList<Uri> uris = new ArrayList<>();
             HashSet<Long> seen = new HashSet<>();
             JSONArray items = new JSONArray();
+            JSONArray storyBindings = new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
                 long id = arr.getLong(i);
                 if (!seen.add(id) || trashEpoch.get() != epoch) {
@@ -1774,7 +1778,17 @@ public class MainActivity extends Activity {
                 targets.add(target);
                 uris.add(target.uri);
                 items.put(trashItemJson(id, id, false));
+                if (storyStore != null && target.type == 1) {
+                    String binding = storyStore.captureBinding(target.volume, target.uid >> 1, true);
+                    if (binding != null && !binding.isEmpty()) {
+                        JSONObject bo = new JSONObject(binding);
+                        bo.put("vol", target.volume);
+                        bo.put("raw", target.uid >> 1);
+                        storyBindings.put(bo);
+                    }
+                }
             }
+            final String bindingsJson = storyBindings.toString();
             String before = captureFree(items).toString();
             String report = items.toString();
             runOnUiThread(() -> {
@@ -1794,6 +1808,7 @@ public class MainActivity extends Activity {
                         pendingTrashIds = ids;
                         pendingTrashItems = report;
                         pendingTrashBefore = before;
+                        pendingTrashBindings = bindingsJson;
                         startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH, null, 0, 0, 0);
                     }
                     checkingTrash.set(false);
@@ -1801,6 +1816,7 @@ public class MainActivity extends Activity {
                     pendingTrashIds = null;
                     pendingTrashItems = null;
                     pendingTrashBefore = null;
+                    pendingTrashBindings = null;
                     rejectTrash(ids);
                 }
             });
@@ -1871,7 +1887,8 @@ public class MainActivity extends Activity {
                     MediaStore.MediaColumns.DATE_ADDED,
                     MediaStore.MediaColumns.DATE_TAKEN,
                     MediaStore.MediaColumns.MIME_TYPE,
-                    MediaStore.MediaColumns.GENERATION_ADDED
+                    MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED
             };
             String[] proj2 = {
                     MediaStore.MediaColumns._ID,
@@ -1883,7 +1900,8 @@ public class MainActivity extends Activity {
                     MediaStore.MediaColumns.DATE_ADDED,
                     MediaStore.MediaColumns.DATE_TAKEN,
                     MediaStore.MediaColumns.MIME_TYPE,
-                    MediaStore.MediaColumns.GENERATION_ADDED
+                    MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED
             };
             String[] proj3 = {
                     MediaStore.MediaColumns._ID,
@@ -1941,6 +1959,8 @@ public class MainActivity extends Activity {
                         String volume = colStr(c, MediaStore.MediaColumns.VOLUME_NAME);
                         String mime = colStr(c, MediaStore.MediaColumns.MIME_TYPE);
                         long genAdded = colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L);
+                        long genModified = colLong(c, MediaStore.MediaColumns.GENERATION_MODIFIED, -1L);
+                        String volumeVersion = volumeVersionFor(volume);
                         String rel = colStr(c, MediaStore.MediaColumns.RELATIVE_PATH);
                         String owner = colStr(c, MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
                         long uid = (rawId << 1) | (video ? 1L : 0L);
@@ -1959,9 +1979,11 @@ public class MainActivity extends Activity {
                         long dt = colLong(c, MediaStore.MediaColumns.DATE_TAKEN, 0L);
                         o.put("d", dt > 0 ? dt : da * 1000L);
                         // 只有身份快照完整时才下发一次性彻底删除标记（tk）。
-                        if (trashed == 1 && sizeKnown >= 0 && genAdded >= 0 && !name.isEmpty() && !volume.isEmpty() && !mime.isEmpty()) {
+                        if (trashed == 1 && sizeKnown >= 0 && genAdded >= 0 && genModified >= 0
+                                && !volumeVersion.isEmpty() && !name.isEmpty() && !volume.isEmpty() && !mime.isEmpty()) {
                             String tk = newPurgeToken();
-                            PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime, genAdded, rel, dt, da);
+                            PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime,
+                                    genAdded, genModified, volumeVersion, rel, dt, da);
                             synchronized (purgeLock) { purgeTokens.put(tk, sn); }
                             eligible.add(sn);
                             o.put("tk", tk);
@@ -2015,11 +2037,16 @@ public class MainActivity extends Activity {
         final long size;
         final String mime;
         final long generationAdded;
+        final long generationModified;
+        final String volumeVersion;
         final String relPath;
         final long dateTaken;
         final long dateAdded;
+        volatile String storyRid = "";
+        volatile long storyRev = -1L;
 
-        PurgeSnapshot(String token, long uid, long rawId, boolean video, String volume, String name, long size, String mime, long generationAdded,
+        PurgeSnapshot(String token, long uid, long rawId, boolean video, String volume, String name, long size, String mime,
+                      long generationAdded, long generationModified, String volumeVersion,
                       String relPath, long dateTaken, long dateAdded) {
             this.token = token;
             this.uid = uid;
@@ -2030,6 +2057,8 @@ public class MainActivity extends Activity {
             this.size = size;
             this.mime = mime;
             this.generationAdded = generationAdded;
+            this.generationModified = generationModified;
+            this.volumeVersion = volumeVersion == null ? "" : volumeVersion;
             this.relPath = relPath == null ? "" : relPath;
             this.dateTaken = dateTaken;
             this.dateAdded = dateAdded;
@@ -2054,7 +2083,8 @@ public class MainActivity extends Activity {
         Cursor c = null;
         try {
             if (sn == null) return "缺少这一项的核对信息，未执行删除";
-            if (sn.rawId < 0 || sn.size < 0 || sn.generationAdded < 0
+            if (sn.rawId < 0 || sn.size < 0 || sn.generationAdded < 0 || sn.generationModified < 0
+                    || sn.volumeVersion == null || sn.volumeVersion.isEmpty()
                     || sn.name == null || sn.name.isEmpty()
                     || sn.volume == null || sn.volume.isEmpty()
                     || sn.mime == null || sn.mime.isEmpty()) {
@@ -2068,6 +2098,7 @@ public class MainActivity extends Activity {
                     MediaStore.MediaColumns.VOLUME_NAME,
                     MediaStore.MediaColumns.IS_TRASHED,
                     MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED,
                     MediaStore.MediaColumns.MIME_TYPE
             };
             Bundle qa = new Bundle();
@@ -2082,6 +2113,8 @@ public class MainActivity extends Activity {
             if (colLong(c, MediaStore.MediaColumns.SIZE, -1L) != sn.size) return "文件大小已变化，未执行删除";
             if (!sn.volume.equals(colStr(c, MediaStore.MediaColumns.VOLUME_NAME))) return "存储卷已变化，未执行删除";
             if (colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L) != sn.generationAdded) return "媒体版本已变化，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns.GENERATION_MODIFIED, -1L) != sn.generationModified) return "媒体版本已变化，未执行删除";
+            if (!sn.volumeVersion.equals(volumeVersionFor(sn.volume))) return "媒体库版本已变化，未执行删除";
             if (!sn.mime.equals(colStr(c, MediaStore.MediaColumns.MIME_TYPE))) return "媒体类型已变化，未执行删除";
             return "";
         } catch (Throwable t) {
@@ -2138,6 +2171,7 @@ public class MainActivity extends Activity {
             notifyPurge("blocked", tk, sn, why);
             return;
         }
+        bindStoryForPurge(sn);
         final Uri rowUri;
         try {
             rowUri = purgeRowUri(sn);
@@ -2201,6 +2235,7 @@ public class MainActivity extends Activity {
                             notifyPurgeBatchState("blocked", bt, "列表中有项目已变化，未执行任何彻底删除：" + why);
                             return;
                         }
+                        bindStoryForPurge(sn);
                         uris.add(purgeRowUri(sn));
                     }
                 } catch (Throwable t) {
@@ -2290,6 +2325,7 @@ public class MainActivity extends Activity {
             final ArrayList<Uri> uris = new ArrayList<>();
             HashSet<Long> seen = new HashSet<>();
             JSONArray items = new JSONArray();
+            JSONArray storyBindings = new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
                 long id = arr.getLong(i);
                 if (!seen.add(id)) continue;
@@ -2297,13 +2333,27 @@ public class MainActivity extends Activity {
                 if (u == null) continue;
                 uris.add(u);
                 items.put(trashItemJson(id, id, false));
+                if (storyStore != null && (id & 1L) == 0L) {
+                    String vol = idToVol.get(id);
+                    if (vol != null && !vol.isEmpty()) {
+                        String binding = storyStore.captureBinding(vol, id >> 1, false);
+                        if (binding != null && !binding.isEmpty()) {
+                            JSONObject bo = new JSONObject(binding);
+                            bo.put("vol", vol);
+                            bo.put("raw", id >> 1);
+                            storyBindings.put(bo);
+                        }
+                    }
+                }
             }
             if (uris.isEmpty()) {
                 notifyRestore(false, idsJson, null);
                 return;
             }
+            final String bindingsJson = storyBindings.toString();
             pendingRestoreIds = idsJson;
             pendingRestoreItems = items.toString();
+            pendingRestoreBindings = bindingsJson;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -2313,6 +2363,7 @@ public class MainActivity extends Activity {
                         Log.e(TAG, "restore request failed", e);
                         pendingRestoreIds = null;
                         pendingRestoreItems = null;
+                        pendingRestoreBindings = null;
                         notifyRestore(false, idsJson, null);
                     }
                 }
@@ -2377,6 +2428,44 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             try { report.put("supported", false); report.put("error", String.valueOf(t)); } catch (Throwable ignored) {}
             return report.toString();
+        }
+    }
+
+    private String volumeVersionFor(String volume) {
+        if (volume == null || volume.isEmpty()) return "";
+        try {
+            String v = MediaStore.getVersion(this, volume);
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private void applyStoryBindings(String bindingsJson) {
+        if (bindingsJson == null || bindingsJson.isEmpty() || storyStore == null) return;
+        try {
+            JSONArray arr = new JSONArray(bindingsJson);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                storyStore.syncAfterMediaStateChange(o.toString(), o.optString("vol", ""), o.optLong("raw", -1L));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void bindStoryForPurge(PurgeSnapshot sn) {
+        if (sn == null || sn.video || storyStore == null) return;
+        String bound = storyStore.bindForPurge(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size,
+                sn.dateTaken, sn.dateAdded, sn.mime, sn.generationAdded, sn.generationModified, sn.volumeVersion);
+        if (bound == null || bound.isEmpty()) return;
+        int nl = bound.indexOf('\n');
+        if (nl <= 0 || nl == bound.length() - 1) return;
+        sn.storyRid = bound.substring(0, nl);
+        try {
+            sn.storyRev = Long.parseLong(bound.substring(nl + 1));
+        } catch (Throwable t) {
+            sn.storyRid = "";
+            sn.storyRev = -1L;
         }
     }
 
@@ -2529,15 +2618,18 @@ public class MainActivity extends Activity {
             final String ids = pendingTrashIds;
             final String items = pendingTrashItems;
             final String before = pendingTrashBefore;
+            final String bindings = pendingTrashBindings;
             pendingTrashIds = null;
             pendingTrashItems = null;
             pendingTrashBefore = null;
+            pendingTrashBindings = null;
             if (resultCode != RESULT_OK) {
                 notifyTrash(false, ids == null ? "[]" : ids, null);
             } else {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         String report = verifyTrashReport(items, before);
+                        applyStoryBindings(bindings);
                         notifyTrash(true, ids == null ? "[]" : ids, report);
                     }
                 }, "TrashVerify").start();
@@ -2545,14 +2637,17 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_RESTORE) {
             final String ids = pendingRestoreIds;
             final String items = pendingRestoreItems;
+            final String bindings = pendingRestoreBindings;
             pendingRestoreIds = null;
             pendingRestoreItems = null;
+            pendingRestoreBindings = null;
             if (resultCode != RESULT_OK) {
                 notifyRestore(false, ids == null ? "[]" : ids, null);
             } else {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         String report = verifyRestoreReport(items);
+                        applyStoryBindings(bindings);
                         notifyRestore(true, ids == null ? "[]" : ids, report);
                     }
                 }, "RestoreVerify").start();
@@ -2572,7 +2667,10 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         String state = verifyAfterPurge(sn);
                         if ("deleted".equals(state) && !sn.video && storyStore != null) {
-                            storyStore.forgetDeleted(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size, sn.dateTaken, sn.dateAdded, sn.mime);
+                            storyStore.forgetDeleted(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size,
+                                    sn.dateTaken, sn.dateAdded, sn.mime, sn.generationAdded,
+                                    sn.generationModified, sn.volumeVersion,
+                                    sn.storyRid == null ? "" : sn.storyRid, sn.storyRev);
                         }
                         String note;
                         if ("deleted".equals(state)) note = "系统已确认请求，媒体库当前查不到这一项";
@@ -2606,7 +2704,10 @@ public class MainActivity extends Activity {
                             String st = verifyAfterPurge(sn);
                             if ("deleted".equals(st)) {
                                 deleted++;
-                                if (!sn.video && storyStore != null) storyStore.forgetDeleted(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size, sn.dateTaken, sn.dateAdded, sn.mime);
+                                if (!sn.video && storyStore != null) storyStore.forgetDeleted(sn.volume, sn.rawId,
+                                        sn.relPath, sn.name, sn.size, sn.dateTaken, sn.dateAdded, sn.mime,
+                                        sn.generationAdded, sn.generationModified, sn.volumeVersion,
+                                        sn.storyRid == null ? "" : sn.storyRid, sn.storyRev);
                             }
                             else if ("stillTrashed".equals(st)) still++;
                             else if ("exists".equals(st)) exists++;

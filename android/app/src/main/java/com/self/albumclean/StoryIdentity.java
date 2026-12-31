@@ -19,4 +19,19 @@ final class StoryIdentity {
                 && recAdded == added
                 && Objects.equals(recMime, mime == null ? "" : mime);
     }
+
+    static boolean matches(String recVol, long recRowId, long recSize, long recTaken, long recAdded,
+                           String recMime, String recNameHash, String recPathHash,
+                           String vol, long rowId, long size, long taken, long added,
+                           String mime, String nameHash, String pathHash,
+                           long recGenAdded, long recGenModified, String recVolumeVersion,
+                           long genAdded, long genModified, String volumeVersion) {
+        if (!matches(recVol, recRowId, recSize, recTaken, recAdded, recMime,
+                recNameHash, recPathHash, vol, rowId, size, taken, added, mime,
+                nameHash, pathHash)) return false;
+        if (recVolumeVersion == null || recVolumeVersion.isEmpty()
+                || volumeVersion == null || volumeVersion.isEmpty()
+                || !recVolumeVersion.equals(volumeVersion)) return false;
+        return recGenAdded == genAdded && recGenModified == genModified;
+    }
 }

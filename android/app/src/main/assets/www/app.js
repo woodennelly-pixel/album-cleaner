@@ -55,7 +55,7 @@
     deckSwipeCancel: null,
     theme: 'system',
     update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' },
-    story: { open: false, gen: 0, reqSeq: 0, reqId: '', op: '', targetId: 0, target: null, identity: null, original: '', rev: 0, exists: false, loading: false, loadedOk: false, saving: false, deleting: false, saveText: '' }
+    story: { open: false, gen: 0, reqSeq: 0, reqId: '', op: '', targetId: 0, target: null, identity: null, original: '', rev: 0, exists: false, loading: false, loadedOk: false, saving: false, deleting: false, saveText: '', rid: '', proof: '', getMode: '', refreshDraft: '' }
   };
 
   var THRESH = 100;
@@ -7733,12 +7733,6 @@ function cardThumbUrl(a) {
     return v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
   }
 
-  function storyClampText(raw) {
-    var arr = Array.from(storyNormalizeText(raw));
-    if (arr.length > STORY_MAX_CHARS) arr = arr.slice(0, STORY_MAX_CHARS);
-    return arr.join('');
-  }
-
   function storyUtf8Bytes(text) {
     try {
       if (window.TextEncoder) return new TextEncoder().encode(text).length;
@@ -7746,12 +7740,26 @@ function cardThumbUrl(a) {
     return unescape(encodeURIComponent(text)).length;
   }
 
+  function storyMeasure(raw) {
+    var text = storyNormalizeText(raw);
+    var chars = Array.from(text).length;
+    var bytes = storyUtf8Bytes(text);
+    return {
+      text: text,
+      chars: chars,
+      bytes: bytes,
+      overChars: chars > STORY_MAX_CHARS,
+      overBytes: bytes > STORY_MAX_BYTES
+    };
+  }
+
   function updateStoryCount() {
     var el = $('storyCount');
     var input = storyInputEl();
     if (!el) return;
-    var text = input ? input.value : '';
-    el.textContent = Array.from(text).length + '/' + STORY_MAX_CHARS;
+    var m = storyMeasure(input ? input.value : '');
+    el.textContent = m.chars + '/' + STORY_MAX_CHARS;
+    el.classList.toggle('err', m.overChars || m.overBytes);
   }
 
   function setStoryState(text) {
@@ -7774,12 +7782,14 @@ function cardThumbUrl(a) {
     var input = storyInputEl();
     if (!input) return;
     var clean = storyNormalizeText(input.value);
-    var clamped = storyClampText(clean);
-    if (clean !== input.value || clamped !== input.value) input.value = clamped;
+    if (clean !== input.value) input.value = clean;
+    var m = storyMeasure(input.value);
     updateStoryCount();
-    if (input.value !== st.original) setStoryMsg('有未保存的修改', '');
-    else if (st.exists) setStoryMsg('', '');
+    if (m.overChars) setStoryMsg('故事最多 ' + STORY_MAX_CHARS + ' 个字，当前 ' + m.chars + ' 字，请删减后再保存。', 'err');
+    else if (m.overBytes) setStoryMsg('故事最多 ' + STORY_MAX_BYTES + ' 字节，当前 ' + m.bytes + ' 字节，请删减后再保存。', 'err');
+    else if (input.value !== st.original) setStoryMsg('有未保存的修改', '');
     else setStoryMsg('', '');
+    updateStoryButtons();
   }
 
   function updateStoryButtons() {
@@ -7787,8 +7797,12 @@ function cardThumbUrl(a) {
     var saveBtn = $('storySaveBtn'), delBtn = $('storyDeleteBtn'), cancelBtn = $('storyCancelBtn'), closeBtn = $('storyCloseBtn');
     var input = storyInputEl();
     var ready = st.open && st.loadedOk && !st.loading;
+    var m = input ? storyMeasure(input.value) : null;
+    var over = !!(m && (m.overChars || m.overBytes));
+    var empty = !(m && m.text.trim());
+    var unchanged = !!(m && st.exists && st.loadedOk && m.text === st.original);
     if (saveBtn) {
-      saveBtn.disabled = !ready || st.saving || st.deleting;
+      saveBtn.disabled = !ready || st.saving || st.deleting || over || empty || unchanged;
       saveBtn.textContent = st.saving ? '保存中…' : '保存';
     }
     if (delBtn) {
@@ -7835,6 +7849,10 @@ function cardThumbUrl(a) {
     st.saving = false;
     st.deleting = false;
     st.saveText = '';
+    st.rid = '';
+    st.proof = '';
+    st.getMode = '';
+    st.refreshDraft = '';
     st.op = 'get';
     st.reqId = storyReqId();
     var thumb = $('storyThumb');
@@ -7877,6 +7895,10 @@ function cardThumbUrl(a) {
     st.saving = false;
     st.deleting = false;
     st.saveText = '';
+    st.rid = '';
+    st.proof = '';
+    st.getMode = '';
+    st.refreshDraft = '';
     var sheet = $('storySheet');
     if (sheet) sheet.classList.add('hidden');
     var input = storyInputEl();
@@ -7889,7 +7911,7 @@ function cardThumbUrl(a) {
   }
 
   function forceCloseStory() {
-    if (S.confirmKind === 'story-discard' || S.confirmKind === 'story-delete') closeConfirm();
+    if (S.confirmKind === 'story-discard' || S.confirmKind === 'story-delete' || S.confirmKind === 'story-conflict') closeConfirm();
     if (S.story && S.story.open) finishStoryClose();
   }
 
@@ -7908,39 +7930,72 @@ function cardThumbUrl(a) {
     finishStoryClose();
   }
 
+  function refreshStorySession(keepDraft) {
+    var st = S.story;
+    if (!st || !st.open || st.loading || st.saving || st.deleting || !st.identity) return;
+    var input = storyInputEl();
+    st.getMode = keepDraft ? 'keep' : 'replace';
+    st.refreshDraft = keepDraft && input ? input.value : '';
+    st.proof = '';
+    st.rid = '';
+    st.loading = true;
+    st.loadedOk = false;
+    st.op = 'get';
+    st.reqId = storyReqId();
+    updateStoryButtons();
+    setStoryState('正在读取最新内容…');
+    setStoryMsg('', '');
+    storyCall({
+      reqId: st.reqId, op: 'get', gen: st.gen, id: st.targetId,
+      vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d
+    });
+  }
+
   function saveStory() {
     var st = S.story;
     if (!st || !st.open || st.loading || st.saving || st.deleting || !st.loadedOk) return;
     var input = storyInputEl();
     if (!input) return;
-    var text = storyClampText(input.value);
-    input.value = text;
+    var m = storyMeasure(input.value);
     updateStoryCount();
-    if (!text.trim()) {
+    if (!m.text.trim()) {
       setStoryMsg(st.exists ? '故事内容不能为空；要删除请用「删除故事」。' : '先写一点内容再保存。', 'err');
       return;
     }
-    if (storyUtf8Bytes(text) > STORY_MAX_BYTES) {
-      setStoryMsg('故事最多 ' + STORY_MAX_CHARS + ' 个字，且不超过 ' + STORY_MAX_BYTES + ' 字节。', 'err');
+    if (m.overChars) {
+      setStoryMsg('故事最多 ' + STORY_MAX_CHARS + ' 个字，当前 ' + m.chars + ' 字，请删减后再保存。', 'err');
+      updateStoryButtons();
       return;
     }
-    st.saveText = text;
+    if (m.overBytes) {
+      setStoryMsg('故事最多 ' + STORY_MAX_BYTES + ' 字节，当前 ' + m.bytes + ' 字节，请删减后再保存。', 'err');
+      updateStoryButtons();
+      return;
+    }
+    if (!st.rid || !st.proof) {
+      setStoryMsg('故事会话已失效，请关闭后重新打开。', 'err');
+      return;
+    }
+    st.saveText = m.text;
     st.saving = true;
     st.op = 'save';
     st.reqId = storyReqId();
-    input.value = text;
     updateStoryButtons();
     setStoryMsg('正在保存…', '');
     storyCall({
       reqId: st.reqId, op: 'save', gen: st.gen, id: st.targetId,
       vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d,
-      expectedRev: st.rev, text: text
+      expectedRev: st.rev, rid: st.rid, proof: st.proof, text: m.text
     });
   }
 
   function deleteStoryNow() {
     var st = S.story;
     if (!st || !st.open || !st.exists || st.loading || st.saving || st.deleting) return;
+    if (!st.rid || !st.proof) {
+      setStoryMsg('故事会话已失效，请关闭后重新打开。', 'err');
+      return;
+    }
     st.deleting = true;
     st.op = 'delete';
     st.reqId = storyReqId();
@@ -7949,7 +8004,7 @@ function cardThumbUrl(a) {
     storyCall({
       reqId: st.reqId, op: 'delete', gen: st.gen, id: st.targetId,
       vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d,
-      expectedRev: st.rev
+      expectedRev: st.rev, rid: st.rid, proof: st.proof
     });
   }
 
@@ -7975,81 +8030,112 @@ function cardThumbUrl(a) {
     if (Number(res.id) !== Number(st.targetId)) return;
     if (String(res.op || '') !== String(st.op || '')) return;
     var op = st.op;
+    st.reqId = '';
     var input = storyInputEl();
     if (!res.ok) {
       var msg = res.message || '操作失败，请重试';
       if (op === 'get') {
         st.loading = false;
         st.loadedOk = false;
+        st.getMode = '';
+        st.refreshDraft = '';
         setStoryState('');
-        setStoryMsg(msg, 'err');
-      } else if (op === 'save') {
+        setStoryMsg(msg + '。请关闭后重新打开。', 'err');
+        updateStoryButtons();
+        return;
+      }
+      if (op === 'save') {
         st.saving = false;
         if (res.status === 'conflict' && Number(res.rev) > 0) {
-          var latestText = String(res.text == null ? '' : res.text);
-          var latestRev = Number(res.rev) || 0;
           setStoryMsg(res.message || '故事已在其他窗口更新', 'err');
           updateStoryButtons();
+          var cGen = st.gen;
+          var cTarget = st.targetId;
           confirmBox('故事已在其他窗口更新', '载入最新会替换当前草稿；选择保留我的草稿后，再次保存将覆盖最新内容。', '载入最新', function () {
-            if (!S.story || !S.story.open || !S.story.loadedOk) return;
-            st.rev = latestRev;
-            st.exists = true;
-            st.original = latestText;
-            var cur = storyInputEl();
-            if (cur) cur.value = st.original;
-            updateStoryCount();
-            setStoryState('已保存的故事');
-            setStoryMsg('已载入最新内容', 'ok');
-            updateStoryButtons();
-            syncBack();
+            if (!S.story || !S.story.open || S.story.gen !== cGen || S.story.targetId !== cTarget) return;
+            refreshStorySession(false);
           }, 'story-conflict', function () {
-            if (!S.story || !S.story.open) return;
-            st.rev = latestRev;
-            st.exists = true;
-            setStoryMsg('已保留草稿；再次保存将覆盖最新内容', '');
-            updateStoryButtons();
+            if (!S.story || !S.story.open || S.story.gen !== cGen || S.story.targetId !== cTarget) return;
+            refreshStorySession(true);
           }, '保留我的草稿');
           return;
         }
-        setStoryMsg(msg, 'err');
-      } else if (op === 'delete') {
+        if (res.status === 'stale' || res.status === 'identity_changed') {
+          st.loadedOk = false;
+          st.rid = '';
+          st.proof = '';
+          setStoryMsg(msg + '。请关闭后重新打开。', 'err');
+        } else {
+          setStoryMsg(msg, 'err');
+        }
+        updateStoryButtons();
+        return;
+      }
+      if (op === 'delete') {
         st.deleting = false;
         setStoryMsg(msg, 'err');
+        updateStoryButtons();
+        return;
       }
       updateStoryButtons();
       return;
     }
     if (op === 'get') {
+      var gotMode = st.getMode || '';
       st.loading = false;
-      st.loadedOk = true;
-      if (res.status === 'stored') {
-        st.exists = true;
-        st.rev = Number(res.rev) || 0;
-        st.original = String(res.text == null ? '' : res.text);
-        if (input) input.value = st.original;
-        updateStoryCount();
-        setStoryState('已保存的故事');
-        setStoryMsg('', '');
-      } else if (res.status === 'empty') {
-        st.exists = false;
-        st.rev = 0;
-        st.original = '';
-        if (input) input.value = '';
-        updateStoryCount();
-        setStoryState('还没有故事，写下第一句吧。');
-        setStoryMsg('', '');
-      } else {
-        st.loadedOk = false;
-        setStoryState('');
-        setStoryMsg('读取故事失败，请重试', 'err');
+      if ((res.status === 'stored' || res.status === 'empty') && res.rid && res.proof) {
+        st.rid = String(res.rid);
+        st.proof = String(res.proof);
+        st.loadedOk = true;
+        if (gotMode === 'keep') {
+          var keep = st.refreshDraft != null ? st.refreshDraft : '';
+          st.exists = res.status === 'stored';
+          st.rev = res.status === 'stored' ? (Number(res.rev) || 0) : 0;
+          st.original = res.status === 'stored' ? String(res.text == null ? '' : res.text) : '';
+          if (input) input.value = keep;
+          updateStoryCount();
+          setStoryState(st.exists ? '已保存的故事' : '还没有故事，写下第一句吧。');
+          setStoryMsg(st.exists ? '已载入最新版本；已保留你的草稿，再次保存将覆盖最新故事。' : '最新故事为空；已保留你的草稿。', 'ok');
+        } else {
+          if (res.status === 'stored') {
+            st.exists = true;
+            st.rev = Number(res.rev) || 0;
+            st.original = String(res.text == null ? '' : res.text);
+            if (input) input.value = st.original;
+            updateStoryCount();
+            setStoryState('已保存的故事');
+            setStoryMsg(gotMode === 'replace' ? '已载入最新内容' : '', gotMode === 'replace' ? 'ok' : '');
+          } else {
+            st.exists = false;
+            st.rev = 0;
+            st.original = '';
+            if (input) input.value = '';
+            updateStoryCount();
+            setStoryState('还没有故事，写下第一句吧。');
+            setStoryMsg(gotMode === 'replace' ? '已载入最新内容' : '', gotMode === 'replace' ? 'ok' : '');
+          }
+        }
+        st.getMode = '';
+        st.refreshDraft = '';
+        updateStoryButtons();
+        if (input) { try { input.focus(); } catch (e) {} }
+        syncBack();
+        return;
       }
+      st.loadedOk = false;
+      st.getMode = '';
+      st.refreshDraft = '';
+      setStoryState('');
+      setStoryMsg(res.status === 'error' ? (res.message || '读取故事失败，请关闭后重新打开') : '故事会话凭据无效，请关闭后重新打开。', 'err');
       updateStoryButtons();
-      if (st.loadedOk && input) { try { input.focus(); } catch (e) {} }
-      syncBack();
       return;
     }
     if (op === 'save') {
       st.saving = false;
+      if (res.rid && res.proof) {
+        st.rid = String(res.rid);
+        st.proof = String(res.proof);
+      }
       st.loadedOk = true;
       st.exists = true;
       st.rev = Number(res.rev) || st.rev;
