@@ -2377,7 +2377,7 @@ function cardThumbUrl(a) {
   }
 
   function retryFailedTrashLive() {
-    if (S.liveScanTimer) return;
+    if (S.liveScanTimer || S.liveScanActive) return;
     var t = trashInfo();
     if (!t || !t.items || !t.items.length) return;
     var seen = {};
@@ -2387,7 +2387,6 @@ function cardThumbUrl(a) {
       var k = String(owner.id);
       if (seen[k]) continue;
       seen[k] = true;
-      if (!S.liveFailed || !S.liveFailed[k]) continue;
       if (S.liveCache && Object.prototype.hasOwnProperty.call(S.liveCache, k)) continue;
       resolveLiveInfo(owner, { retry: true });
     }
@@ -3970,7 +3969,7 @@ function cardThumbUrl(a) {
   var LS_LOC = 'albumclean_loc_cache_v2';
   var LS_HINT_N = 'albumclean_hint_count_v1';
   var V16_DEF = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline' };
-  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30, liveCache: false };
+  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30, liveCache: true, liveCacheExplicit: false };
   S.bp = null;
   S.simTask = 0;
   S.simWorker = null;
@@ -4021,7 +4020,8 @@ function cardThumbUrl(a) {
       };
       S.prefs.protectedDirs = Array.isArray(o.protectedDirs) ? o.protectedDirs.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 60) : [];
       S.prefs.recentDays = (o.recentDays === 0 || o.recentDays === 7 || o.recentDays === 14 || o.recentDays === 30 || o.recentDays === 90) ? o.recentDays : 30;
-      S.prefs.liveCache = o.liveCache === true;
+      S.prefs.liveCacheExplicit = o.liveCacheExplicit === true;
+      S.prefs.liveCache = S.prefs.liveCacheExplicit ? (o.liveCache !== false) : true;
     } catch (e) {}
   }
   function savePrefs() {
@@ -7454,7 +7454,7 @@ function cardThumbUrl(a) {
       switchRow('滑动振动反馈', 'vibrate', '', !!S.prefs.vibrate) +
       switchRow('整理时保持屏幕常亮', 'keepAwake', '仅在前台整理卡片时', !!S.prefs.keepAwake) +
       switchRow('显示照片详细信息', 'showInfo', '关闭后隐藏随卡信息栏', !!S.prefs.showInfo) +
-      switchRow('实况增量识别', 'liveCache', '记住已确认的实况配对，加快下次核对；仅用于展示折叠', !!S.prefs.liveCache) +
+      switchRow('实况增量识别', 'liveCache', '默认开启，记住已确认的实况配对，加快下次核对；仅用于展示折叠', !!S.prefs.liveCache) +
       '<button class="set-row set-row-btn" type="button" data-open-text="gesture">' +
         '<span class="set-ico">' + icon('photos') + '</span>' +
         '<span class="set-main"><b>手势操作说明</b></span>' + icon('chevron', 'row-chevron') +
@@ -7496,6 +7496,7 @@ function cardThumbUrl(a) {
   function togglePref(key) {
     if (key !== 'vibrate' && key !== 'keepAwake' && key !== 'showInfo' && key !== 'liveCache') return;
     S.prefs[key] = !S.prefs[key];
+    if (key === 'liveCache') S.prefs.liveCacheExplicit = true;
     savePrefs();
     haptic(8);
     var btns = document.querySelectorAll('[data-pref-toggle="' + key + '"]');

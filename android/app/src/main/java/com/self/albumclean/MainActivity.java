@@ -1320,7 +1320,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean liveCachePrefEnabled() {
-        boolean on = getSharedPreferences("live_cache", MODE_PRIVATE).getBoolean("enabled", false);
+        boolean on = getSharedPreferences("live_cache", MODE_PRIVATE).getBoolean("enabled", true);
         liveCacheEnabledField = on;
         return on;
     }
