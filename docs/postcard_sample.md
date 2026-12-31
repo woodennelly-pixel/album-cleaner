@@ -1,17 +1,17 @@
 # 明信片模块｜最小调用样例与模拟输入输出
 
-配套：`docs/postcard_module.md`（模块 API）、分支 `task/tmx3zs-postcard-render` @ `85dd61b`（基线 `dd8e544`）。
+配套：`docs/postcard_module.md`（模块 API）、分支 `task/tmx3zs-postcard-render` @ `85dd61b` 及其后 P1 修复提交（基线 `dd8e544`）。
 本文件给绛紫（tmpr1a 接入）与霁蓝（提前离线验模块）用；全部示例值由 `postcard_render_test.py` 的 `checkSample()` 断言，改动接口时测试会先红。
 
 ## 1. 责任边界（谁做什么）
 
 | 项 | 秋香（模块内，已完成） | 绛紫（tmpr1a 接入时） | 霁蓝（提前验证） |
 | --- | --- | --- | --- |
-| 媒体读取 | `PostcardPhotos.isAllowedUri/decode`（仅 `content://media`，最长边 1080） | 从页面拿到已授权的媒体 URI 传入 | 用合成 URI/替身验证 |
+| 媒体读取 | `PostcardPhotos.isAllowedUri/decode`（仅图片项 `content://media/external/images/media/数字`，拒绝视频/音频，最长边 1080） | 从页面拿到已授权的照片 URI 传入 | 用合成 URI/替身验证 |
 | 渲染/模板 | `PostcardSpec`/`PostcardLayout`/`PostcardText`/`PostcardRenderer` | 仅传 payload 字段与开关 | 用样例 payload 对渲染结果断言 |
 | 临时文件 | `PostcardFiles`（`cacheDir/postcard/pc_<32hex>.(jpg|png)`，TTL 24h，安全删除） | App 启动调 `postcardCleanup()` | 验证不写相册、只删自有文件 |
-| 分享 | `PostcardSharer.shareUri/buildSendIntent/buildChooser` + `PostcardFileProvider` | manifest 注册 provider、`startActivity(chooser)` | 验证 Intent/ClipData/只读模式/路径穿越 |
-| 互斥与代次 | `PostcardJobGuard`（单飞 + 页面代次/媒体身份/模板版本复核） | 主线程调 `begin`，结果落地前调 `matches` | 连点/过期结果丢弃用例 |
+| 分享 | `PostcardSharer.shareUri/buildSendIntent/buildChooser`（一期只传成图，无 `EXTRA_TEXT`）+ `PostcardFileProvider` | manifest 注册 provider、分享前复核票据、`startActivity(chooser)` | 验证 Intent/ClipData/只读模式/路径穿越/无文案 |
+| 互斥与代次 | `PostcardJobGuard`（单飞 + 页面代次/媒体身份/模板版本复核；取消/结束即刻失效；票据绑定实例） | 主线程调 `begin`，UI 回显与分享前在 UI 线程复核 `matches/isCurrent` | 连点/取消后回调/换图/跨实例结束用例 |
 
 ## 2. 最小调用样例
 
@@ -35,8 +35,10 @@ bridge.postcardPrepare(mediaUri, JSON.stringify(payload), 'cb-1'); // 后台线�
 // 成功: {"ok":true,"token":1,"uri":"content://com.self.albumclean.postcard/share/pc_...jpg","width":1080,"height":1440}
 // 失败: {"ok":false,"code":"text_too_long","message":"..."}
 
-// 分享（只传用户当次输入，不读 StoryStore）
-bridge.postcardShare(1, '那天走到了日落');
+// 分享：一期只传成图（卡面成图），不再传手记/文案，不读 StoryStore
+bridge.postcardShare(1);
+// 离开页面或重试前取消当前请求：排队中的预览回调不会再回显
+bridge.postcardCancel(1);
 ```
 
 ### 2.2 Java（MainActivity）最小骨架
@@ -52,36 +54,51 @@ public void postcardPrepare(String mediaUri, String payloadJson, String callback
             pageGeneration, mediaIdentity, PostcardTemplate.VERSION);
     if (t == null) { postcardCallback(callbackId, errorJson("busy")); return; } // 连点只生成一次
     new Thread(() -> {
-        String result;
+        String result; File out = null;
         try {
             PostcardSpec spec = parseSpec(payloadJson); // JSON → Builder → build()
             if (!PostcardJobGuard.matches(t, pageGeneration, mediaIdentity, PostcardTemplate.VERSION)) {
-                result = errorJson("stale"); return; // 过期请求丢弃
+                postcardGuard.finish(t);
+                postcardCallbackOnUi(callbackId, errorJson("stale")); return; // 过期请求丢弃
             }
             Bitmap photo = PostcardPhotos.decode(getContentResolver(), Uri.parse(mediaUri));
             Bitmap card = PostcardRenderer.render(spec, photo);
-            File f = PostcardFiles.newTempFile(getCacheDir(), PostcardFiles.Format.JPEG);
-            PostcardFiles.encode(card, f, PostcardFiles.Format.JPEG);
+            out = PostcardFiles.newTempFile(getCacheDir(), PostcardFiles.Format.JPEG);
+            PostcardFiles.encode(card, out, PostcardFiles.Format.JPEG);
             card.recycle();
             result = "{\"ok\":true,\"token\":" + t.token
-                    + ",\"uri\":\"" + PostcardSharer.shareUri(f) + "\""
+                    + ",\"uri\":\"" + PostcardSharer.shareUri(out) + "\""
                     + ",\"width\":1080,\"height\":1440,\"mime\":\"image/jpeg\"}";
         } catch (PostcardException e) {
+            if (out != null) PostcardFiles.discard(getCacheDir(), out);
             result = "{\"ok\":false,\"code\":\"" + e.code + "\",\"message\":\"" + e.getMessage() + "\"}";
-        } finally {
-            postcardGuard.finish(t);
         }
+        final boolean ok = out != null;
         final String r = result;
-        runOnUiThread(() -> postcardCallback(callbackId, r));
+        final File created = out;
+        runOnUiThread(() -> {
+            // UI 回显前再复核：取消/换页/换图后排队回调不得显示预览
+            if (!PostcardJobGuard.matches(t, pageGeneration, mediaIdentity, PostcardTemplate.VERSION)) {
+                if (created != null) PostcardFiles.discard(getCacheDir(), created);
+                postcardGuard.finish(t);
+                postcardCallback(callbackId, errorJson("stale"));
+                return;
+            }
+            postcardCallback(callbackId, r); // 成功则票据保持活动，直到分享/取消/离开
+            if (!ok) postcardGuard.finish(t); // 失败释放单飞位可重试（上面已丢弃半成品）
+        });
     }, "postcard-render").start();
 }
 
 @JavascriptInterface
-public void postcardShare(int token, String caption) {
-    // 真实接入时还需校验 token 对应当前页面代次/媒体身份/模板版本与文件仍存在
-    File f = postcardFileOf(token); // 当前成图文件
-    Intent chooser = PostcardSharer.buildChooser(f, caption == null ? "" : caption);
-    runOnUiThread(() -> startActivity(chooser)); // 只唤面板，不写相册、不写故事
+public void postcardShare(int token) {
+    runOnUiThread(() -> {
+        // 主线程再核对票据（isCurrent/matches）与成图仍存在；一期只传成图
+        File f = postcardFileOf(token); // 当前成图文件
+        Intent chooser = PostcardSharer.buildChooser(f); // 只传成图，无 EXTRA_TEXT
+        startActivity(chooser); // 只唤面板，不写相册、不写故事
+        postcardGuard.finish(ticketOf(token));
+    });
 }
 
 @JavascriptInterface
@@ -122,6 +139,10 @@ PostcardSpec.build(PostcardTemplate.fromId(tpl), caption, year, showYear, fullDa
 
 输入 caption 60 个汉字 → 单行宽度上限 936，字号 46 → 绘制 `前 19 字 + "…"`（共 20 码点）；emoji 不劈代理对。
 
+石青预审样例：60 码点手记 `"合"×59 + "尾"`、year=2025、fullDate=2025-01-01、showYear=false、city=TEST
+→ 卡面只有 1 个文本 `"合"×19 + "…"`（`metaLine()` 为空，不含 2025/TEST），分享请求 `EXTRA_TEXT=null`
+（`previewCodePoints=20 extraTextCodePoints=0`），全文不随分享外泄。
+
 ### 样例 E：错误输入 → 错误码
 
 | 输入 | 输出 |
@@ -130,14 +151,16 @@ PostcardSpec.build(PostcardTemplate.fromId(tpl), caption, year, showYear, fullDa
 | sourceLabel `"DCIM/Camera"` | `{"ok":false,"code":"bad_source"}` |
 | `template:"yuǎn"` / 空 | `{"ok":false,"code":"bad_template"}` |
 | `mediaUri="file:///sdcard/DCIM/a.jpg"` | `{"ok":false,"code":"bad_uri"}` |
+| `mediaUri="content://media/external/video/media/77"`（视频） | `{"ok":false,"code":"bad_uri"}` |
+| 空媒体身份 / 0 页面代次 / 0 模板版本 | begin 返回 null，不入队 |
 | 解码失败（合成注入） | `{"ok":false,"code":"photo_decode_failed"}` |
 | JPEG 编码失败 | `{"ok":false,"code":"encode_failed"}`（半成品文件已删） |
 
-### 样例 F：分享
+### 样例 F：分享（一期只传成图）
 
-输入：成图文件 + 文案 `"那天走到了日落"`。
+输入：成图文件（`buildChooser(file)`）。
 
-输出 Intent：`action=android.intent.action.SEND`，`type=image/jpeg`，`EXTRA_STREAM=content://com.self.albumclean.postcard/share/pc_<32hex>.jpg`，`EXTRA_TEXT="那天走到了日落"`，`flags` 含 `FLAG_GRANT_READ_URI_PERMISSION`，`ClipData` 1 项同 URI，`createChooser` 包装；文案为空时不放 `EXTRA_TEXT`。Provider 只接受 `mode="r"`；写模式、路径穿越、缺失文件、错误 authority 全部拒绝。
+输出 Intent：`action=android.intent.action.SEND`，`type=image/jpeg`，`EXTRA_STREAM=content://com.self.albumclean.postcard/share/pc_<32hex>.jpg`，**无 `EXTRA_TEXT`**，`flags == FLAG_GRANT_READ_URI_PERMISSION`，`ClipData` 1 项同 URI，`createChooser` 包装。旧签名 `buildChooser(file, caption)`/`buildSendIntent(file, caption)` 忽略 caption，仍不放 `EXTRA_TEXT`。Provider 只接受 `mode="r"`；写模式、路径穿越、缺失文件、错误 authority 全部拒绝。
 
 ### 样例 G：模板列表
 

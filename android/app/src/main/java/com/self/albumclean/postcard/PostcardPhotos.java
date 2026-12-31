@@ -19,11 +19,21 @@ public final class PostcardPhotos {
 
     private PostcardPhotos() {}
 
-    /** 仅接受相册媒体库的 content URI。 */
+    /** 仅接受相册媒体库的图片项 content URI（拒绝视频、音频、任意路径与外部 authority）。 */
     public static boolean isAllowedUri(Uri uri) {
         if (uri == null) return false;
         if (!"content".equals(uri.getScheme())) return false;
-        return "media".equals(uri.getAuthority());
+        if (!"media".equals(uri.getAuthority())) return false;
+        String path = uri.getPath();
+        String prefix = "/external/images/media/";
+        if (path == null || !path.startsWith(prefix)) return false;
+        String rawId = path.substring(prefix.length());
+        if (rawId.isEmpty()) return false;
+        for (int i = 0; i < rawId.length(); i++) {
+            char c = rawId.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
     }
 
     /**

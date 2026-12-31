@@ -599,23 +599,62 @@ public class Probe {
         ok("guard.finishOk", guard.finish(t1));
         ok("guard.idleAfterFinish", !guard.isBusy());
         ok("guard.finishTwiceRejected", !guard.finish(t1));
+        ok("guard.matchesRejectedAfterFinish", !PostcardJobGuard.matches(t1, 7, "media:42", PostcardTemplate.VERSION));
         PostcardJobGuard.Ticket t2 = guard.begin(8, "media:42", PostcardTemplate.VERSION);
         ok("guard.beginAgain", t2 != null && t2.token != t1.token);
         guard.cancel();
         ok("guard.cancelledIdle", !guard.isBusy());
         ok("guard.finishAfterCancelRejected", !guard.finish(t2));
+        ok("guard.matchesRejectedAfterCancel", !PostcardJobGuard.matches(t2, 8, "media:42", PostcardTemplate.VERSION));
         PostcardJobGuard.Ticket t3 = guard.begin(9, "media:42", PostcardTemplate.VERSION);
         ok("guard.beginAfterCancel", t3 != null);
         ok("guard.oldTicketDoesNotFinishNew", !guard.finish(t2));
+        ok("guard.sameSourceOldTicketNotMatched", !PostcardJobGuard.matches(t2, 9, "media:42", PostcardTemplate.VERSION));
         ok("guard.newStillActive", guard.isBusy());
+        ok("guard.isCurrentTrue", guard.isCurrent(t3));
         ok("guard.newFinishes", guard.finish(t3));
+        ok("guard.isCurrentFalseAfterFinish", !guard.isCurrent(t3));
         ok("guard.matchNull", !PostcardJobGuard.matches(null, 1, "x", 1));
         ok("guard.nullIdentityIgnored", !PostcardJobGuard.matches(t3, 1, null, 1));
+        PostcardJobGuard.Ticket tn = guard.begin(1, null, 1);
+        ok("guard.beginNullIdentityRejected", tn == null);
+        ok("guard.beginEmptyIdentityRejected", guard.begin(1, "   ", 1) == null);
+        ok("guard.beginBadPageRejected", guard.begin(0, "media:42", 1) == null);
+        ok("guard.beginBadTemplateRejected", guard.begin(1, "media:42", 0) == null);
         PostcardJobGuard g2 = new PostcardJobGuard();
-        PostcardJobGuard.Ticket tn = g2.begin(1, null, 1);
-        ok("guard.beginNullIdentity", tn != null && PostcardJobGuard.matches(tn, 1, null, 1)
-                && PostcardJobGuard.matches(tn, 1, "", 1));
-        ok("guard.finishNullIdentity", g2.finish(tn));
+        PostcardJobGuard.Ticket tb = g2.begin(1, "one", 1);
+        PostcardJobGuard g3 = new PostcardJobGuard();
+        PostcardJobGuard.Ticket tc = g3.begin(1, "two", 1);
+        ok("guard.crossInstanceFinishRejected", !g3.finish(tb));
+        ok("guard.crossInstanceStillActive", g3.isBusy() && PostcardJobGuard.matches(tc, 1, "two", 1));
+        // 排队中的 UI 回显：必须在 UI 线程再核对票据有效（石青预审 P1）
+        final int[] preview = {0};
+        g3.finish(tc);
+        g3.cancel();
+        if (g3.isCurrent(tc) && PostcardJobGuard.matches(tc, 1, "two", 1)) preview[0]++;
+        ok("guard.uiQueueNoPreviewAfterCancelAndFinish", preview[0] == 0);
+        final PostcardJobGuard g4 = new PostcardJobGuard();
+        final PostcardJobGuard.Ticket q = g4.begin(2, "media:9", PostcardTemplate.VERSION);
+        final Runnable ui = new Runnable() {
+            @Override public void run() {
+                if (g4.isCurrent(q) && g4.finish(q)) preview[0]++;
+            }
+        };
+        g4.cancel();
+        ui.run();
+        ok("guard.uiRunnableSkippedAfterCancel", preview[0] == 0);
+        final PostcardJobGuard g5 = new PostcardJobGuard();
+        final PostcardJobGuard.Ticket q2 = g5.begin(2, "media:9", PostcardTemplate.VERSION);
+        final Runnable ui2 = new Runnable() {
+            @Override public void run() {
+                if (g5.isCurrent(q2) && PostcardJobGuard.matches(q2, 2, "media:9", PostcardTemplate.VERSION)) {
+                    preview[0]++;
+                    g5.finish(q2);
+                }
+            }
+        };
+        ui2.run();
+        ok("guard.uiRunnableShownWhenCurrent", preview[0] == 1 && !g5.isBusy());
     }
 
     static void checkRender() throws Exception {
@@ -805,6 +844,10 @@ public class Probe {
         ok("photos.rejectOtherAuthority", !PostcardPhotos.isAllowedUri(Uri.parse("content://com.other.provider/x")));
         ok("photos.rejectPathString", !PostcardPhotos.isAllowedUri(Uri.parse("/sdcard/DCIM/a.jpg")));
         ok("photos.rejectNull", !PostcardPhotos.isAllowedUri(null));
+        ok("photos.rejectVideo", !PostcardPhotos.isAllowedUri(Uri.parse("content://media/external/video/media/77")));
+        ok("photos.rejectAudio", !PostcardPhotos.isAllowedUri(Uri.parse("content://media/external/audio/media/5")));
+        ok("photos.rejectNoId", !PostcardPhotos.isAllowedUri(Uri.parse("content://media/external/images/media/")));
+        ok("photos.rejectPending", !PostcardPhotos.isAllowedUri(Uri.parse("content://media/external/images/media/1/../../x")));
         try {
             PostcardPhotos.decode(new ContentResolver(), Uri.parse("file:///sdcard/a.jpg"));
             ok("photos.decodeBadUri", false);
@@ -843,21 +886,27 @@ public class Probe {
         eq("share.mime", PostcardSharer.mimeOf(jpg), "image/jpeg");
         File png = new File("/tmp/pc_0123456789abcdef0123456789abcdef.png");
         eq("share.mimePng", PostcardSharer.mimeOf(png), "image/png");
-        Intent send = PostcardSharer.buildSendIntent(jpg, "那天走到了日落");
+        Intent send = PostcardSharer.buildSendIntent(jpg);
         eq("share.action", send.getAction(), Intent.ACTION_SEND);
         eq("share.type", send.getType(), "image/jpeg");
         eq("share.stream", send.getExtra(Intent.EXTRA_STREAM), uri);
-        eq("share.text", send.getExtra(Intent.EXTRA_TEXT), "那天走到了日落");
+        eq("share.imageOnlyNoText", send.getExtra(Intent.EXTRA_TEXT), null);
         ok("share.grantRead", (send.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+        ok("share.flagsExactlyRead", send.getFlags() == Intent.FLAG_GRANT_READ_URI_PERMISSION);
         ClipData clip = send.getClipData();
         ok("share.clipData", clip != null && clip.getItemCount() == 1
                 && uri.equals(clip.getItemAt(0).getUri()));
-        Intent noText = PostcardSharer.buildSendIntent(jpg, "");
-        eq("share.emptyTextOmitted", noText.getExtra(Intent.EXTRA_TEXT), null);
-        Intent chooser = PostcardSharer.buildChooser(jpg, "x");
+        // 兼容旧签名也不得把卡面已截断的手记全文夹带进分享请求（石青预审 P1）
+        Intent withCaption = PostcardSharer.buildSendIntent(jpg, "合".repeat(59) + "尾");
+        eq("share.noHiddenCaptionInIntent", withCaption.getExtra(Intent.EXTRA_TEXT), null);
+        Intent chooser = PostcardSharer.buildChooser(jpg);
         eq("share.chooserAction", chooser.getAction(), Intent.ACTION_CHOOSER);
         ok("share.chooserTarget", chooser.chooserTarget != null
-                && Intent.ACTION_SEND.equals(chooser.chooserTarget.getAction()));
+                && Intent.ACTION_SEND.equals(chooser.chooserTarget.getAction())
+                && chooser.chooserTarget.getExtra(Intent.EXTRA_TEXT) == null);
+        Intent chooser2 = PostcardSharer.buildChooser(jpg, "x");
+        ok("share.chooserCaptionIgnored", chooser2.chooserTarget != null
+                && chooser2.chooserTarget.getExtra(Intent.EXTRA_TEXT) == null);
         try {
             PostcardSharer.buildSendIntent(new File("/tmp/evil.jpg"), "x");
             ok("share.rejectForeignFile", false);
@@ -865,7 +914,7 @@ public class Probe {
             eq("share.rejectForeignFile", e.code, "bad_file");
         }
         try {
-            PostcardSharer.buildChooser(null, "x");
+            PostcardSharer.buildChooser(null);
             ok("share.rejectNullFile", false);
         } catch (PostcardException e) {
             eq("share.rejectNullFile", e.code, "bad_file");
@@ -971,6 +1020,25 @@ public class Probe {
                 .caption("字".repeat(60)).build();
         PostcardRenderer.render(dd, new Bitmap(1080, 810));
         eq("sample.D.caption", Canvas.last.texts.get(0), "字".repeat(19) + "\u2026");
+        // 石青预审样例：60 码点手记（59+尾），隐藏年份和城市，分享只传成图
+        String note = "合".repeat(59) + "尾";
+        PostcardSpec shi = PostcardSpec.builder(PostcardTemplate.fromId("shiguang")).caption(note)
+                .year("2025").fullDate("2025-01-01").showYear(false).city("TEST").build();
+        PostcardRenderer.render(shi, new Bitmap(2000, 400));
+        ok("sample.shi.noYearNoCity", Canvas.last.texts.size() == 1 && shi.metaLine().isEmpty());
+        String visibleLine = Canvas.last.texts.get(0);
+        ok("sample.shi.captionOverflow", visibleLine.endsWith("\u2026") && !visibleLine.contains("尾"));
+        File shiFile = new File("/tmp/pc_0123456789abcdef0123456789abcdef.jpg");
+        Intent shiChooser = PostcardSharer.buildChooser(shiFile, note);
+        ok("sample.shi.noFullCaptionInShare", shiChooser.chooserTarget != null
+                && shiChooser.chooserTarget.getExtra(Intent.EXTRA_TEXT) == null);
+        Intent shiOnly = PostcardSharer.buildChooser(shiFile);
+        ok("sample.shi.imageOnlyShare", shiOnly.chooserTarget != null
+                && shiOnly.chooserTarget.getExtra(Intent.EXTRA_TEXT) == null
+                && shiOnly.chooserTarget.getExtra(Intent.EXTRA_STREAM) != null
+                && shiOnly.chooserTarget.getExtra(Intent.EXTRA_STREAM).equals(
+                        shiOnly.chooserTarget.getClipData().getItemAt(0).getUri())
+                && shiOnly.chooserTarget.getFlags() == Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
         // 样例 E：错误输入
         try {
