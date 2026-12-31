@@ -76,6 +76,14 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import com.self.albumclean.postcard.PostcardException;
+import com.self.albumclean.postcard.PostcardFiles;
+import com.self.albumclean.postcard.PostcardJobGuard;
+import com.self.albumclean.postcard.PostcardPhotos;
+import com.self.albumclean.postcard.PostcardRenderer;
+import com.self.albumclean.postcard.PostcardSharer;
+import com.self.albumclean.postcard.PostcardSpec;
+import com.self.albumclean.postcard.PostcardTemplate;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -103,6 +111,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -188,6 +198,11 @@ public class MainActivity extends Activity {
     private volatile boolean keepAwake = false;
     private volatile boolean resumed = true;
     private StoryStore storyStore;
+    private final PostcardJobGuard postcardGuard = new PostcardJobGuard();
+    private final Object postcardLock = new Object();
+    private PostcardJobGuard.Ticket postcardTicket = null;
+    private File postcardFile = null;
+    private long postcardAssetId = 0L;
 
     private static class Asset {
         long id; // composite: (rawId << 1) | (video ? 1 : 0)
@@ -219,6 +234,13 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         storyStore = new StoryStore(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    PostcardFiles.cleanupExpired(getCacheDir(), System.currentTimeMillis(), PostcardFiles.TTL_MS);
+                } catch (Throwable ignored) {}
+            }
+        }, "postcard-cleanup").start();
         applySystemBars();
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -314,6 +336,7 @@ public class MainActivity extends Activity {
         try {
             Uri uri = request != null ? request.getUrl() : null;
             if (uri == null) return null;
+            if ("postcard.local".equals(uri.getHost())) return servePostcardPreview(uri);
             if (!"thumb.local".equals(uri.getHost())) return null;
             List<String> segs = uri.getPathSegments();
             if (segs == null || segs.size() < 2) return notFound();
@@ -4010,7 +4033,247 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ---------- bridge ----------
+    // ---------- postcard ----------
+
+    private WebResourceResponse servePostcardPreview(Uri uri) {
+        try {
+            java.util.List<String> segs = uri.getPathSegments();
+            if (segs == null || segs.size() != 2 || !"pc".equals(segs.get(0))) return notFound();
+            long token = Long.parseLong(segs.get(1));
+            File file;
+            synchronized (postcardLock) {
+                if (postcardTicket == null || postcardTicket.token != token || postcardFile == null) return notFound();
+                if (!postcardGuard.isCurrent(postcardTicket)) return notFound();
+                file = postcardFile;
+            }
+            if (!file.isFile() || !PostcardFiles.isOwnFileName(file.getName())) return notFound();
+            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            WebResourceResponse resp = new WebResourceResponse("image/jpeg", null, in);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("X-Content-Type-Options", "nosniff");
+            resp.setResponseHeaders(headers);
+            return resp;
+        } catch (Throwable t) {
+            return notFound();
+        }
+    }
+
+    private void deliverPostcardResult(final String json) {
+        if (webView == null) return;
+        final String js = "window.onPostcardResult && window.onPostcardResult(" + JSONObject.quote(json) + ")";
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { if (webView != null) webView.evaluateJavascript(js, null); }
+                catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private String postcardIdentity(long id) {
+        String vol = idToVol.get(id);
+        String path = idToPath.get(id);
+        String name = idToName.get(id);
+        Long size = idToSize.get(id);
+        Long date = idToDate.get(id);
+        Integer type = idToType.get(id);
+        String mime = idToMime.get(id);
+        return id + "|" + (vol == null ? "" : vol) + "|" + (path == null ? "" : path)
+                + "|" + (name == null ? "" : name) + "|" + (size == null ? -1L : size.longValue())
+                + "|" + (date == null ? -1L : date.longValue())
+                + "|" + (type == null ? "" : type.toString())
+                + "|" + (mime == null ? "" : mime);
+    }
+
+    private Uri postcardSourceUri(long id) {
+        if (id <= 0L || (id & 1L) != 0L) return null;
+        Integer type = idToType.get(id);
+        String mime = idToMime.get(id);
+        String vol = idToVol.get(id);
+        if (type == null || type.intValue() != 1 || mime == null || !mime.startsWith("image/")) return null;
+        // 模块只允许 external 卷的图片 URI；其他卷明确拒绝，避免用错 ID 取到另一卷的照片。
+        if (vol == null || !(vol.equals("external") || vol.equals("external_primary"))) return null;
+        if (!idToVol.containsKey(id) || !idToPath.containsKey(id) || !idToName.containsKey(id)
+                || !idToSize.containsKey(id) || !idToDate.containsKey(id)) return null;
+        Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id >> 1);
+        return PostcardPhotos.isAllowedUri(uri) ? uri : null;
+    }
+
+    private void postcardFail(String callbackId, long pageGen, String code, String message, long token) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("callbackId", callbackId == null ? "" : callbackId);
+            o.put("pageGen", pageGen);
+            o.put("token", token);
+            o.put("code", code == null ? "postcard_error" : code);
+            o.put("message", message == null ? "明信片生成失败，请重试" : message);
+            deliverPostcardResult(o.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    private void postcardPrepare(final long assetId, final String payloadJson, final String callbackId, final long pageGen) {
+        try {
+            if (pageGen <= 0L) { postcardFail(callbackId, pageGen, "bad_spec", "明信片请求已失效", 0L); return; }
+            final Uri uri = postcardSourceUri(assetId);
+            if (uri == null) { postcardFail(callbackId, pageGen, "bad_source", "照片不在可用索引中，请返回相册刷新", 0L); return; }
+            JSONObject req = new JSONObject(payloadJson == null ? "" : payloadJson);
+            PostcardTemplate tpl = PostcardTemplate.fromId(req.optString("template", "shiguang"));
+            if (tpl == null) { postcardFail(callbackId, pageGen, "bad_spec", "不支持的明信片样式", 0L); return; }
+            final PostcardSpec spec = PostcardSpec.builder(tpl)
+                    .caption(req.optString("caption", ""))
+                    .year(req.optString("year", ""))
+                    .showYear(req.optBoolean("showYear", true))
+                    .fullDate(req.optString("fullDate", ""))
+                    .sourceLabel(req.optString("sourceLabel", "那年今日"))
+                    .city(req.optString("city", ""))
+                    .showLocation(req.optBoolean("showLocation", false))
+                    .build();
+            final String identity = postcardIdentity(assetId);
+            final PostcardJobGuard.Ticket ticket;
+            final File out;
+            synchronized (postcardLock) {
+                if (postcardGuard.isBusy()) {
+                    postcardFail(callbackId, pageGen, "busy", "正在生成，请稍候", 0L);
+                    return;
+                }
+                ticket = postcardGuard.begin(pageGen, identity, PostcardTemplate.VERSION);
+                if (ticket == null) {
+                    postcardFail(callbackId, pageGen, "busy", "正在生成，请稍候", 0L);
+                    return;
+                }
+                try {
+                    out = PostcardFiles.newTempFile(getCacheDir(), PostcardFiles.Format.JPEG);
+                } catch (PostcardException e) {
+                    postcardGuard.finish(ticket);
+                    postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+                    return;
+                }
+                postcardTicket = ticket;
+                postcardFile = out;
+                postcardAssetId = assetId;
+            }
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    Bitmap photo = null;
+                    Bitmap card = null;
+                    try {
+                        photo = PostcardPhotos.decode(getContentResolver(), uri);
+                        if (!postcardGuard.isCurrent(ticket)) return;
+                        card = PostcardRenderer.render(spec, photo);
+                        if (!postcardGuard.isCurrent(ticket)) return;
+                        PostcardFiles.encode(card, out, PostcardFiles.Format.JPEG);
+                        if (!postcardGuard.isCurrent(ticket)) {
+                            PostcardFiles.discard(getCacheDir(), out);
+                            return;
+                        }
+                        JSONObject o = new JSONObject();
+                        o.put("ok", true);
+                        o.put("op", "prepare");
+                        o.put("callbackId", callbackId == null ? "" : callbackId);
+                        o.put("pageGen", pageGen);
+                        o.put("token", ticket.token);
+                        o.put("assetId", assetId);
+                        o.put("tokenValue", ticket.token);
+                        o.put("url", "https://postcard.local/pc/" + ticket.token);
+                        o.put("width", card.getWidth());
+                        o.put("height", card.getHeight());
+                        deliverPostcardResult(o.toString());
+                    } catch (PostcardException e) {
+                        synchronized (postcardLock) {
+                            if (postcardTicket == ticket) {
+                                postcardGuard.finish(ticket);
+                                postcardTicket = null;
+                                postcardFile = null;
+                            }
+                            PostcardFiles.discard(getCacheDir(), out);
+                        }
+                        postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+                    } catch (Throwable t) {
+                        synchronized (postcardLock) {
+                            if (postcardTicket == ticket) {
+                                postcardGuard.finish(ticket);
+                                postcardTicket = null;
+                                postcardFile = null;
+                            }
+                            PostcardFiles.discard(getCacheDir(), out);
+                        }
+                        postcardFail(callbackId, pageGen, "render_failed", "明信片生成失败，请重试", 0L);
+                    } finally {
+                        if (card != null) card.recycle();
+                        if (photo != null) photo.recycle();
+                    }
+                }
+            }, "postcard-render").start();
+        } catch (PostcardException e) {
+            postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+        } catch (Throwable t) {
+            postcardFail(callbackId, pageGen, "bad_spec", "明信片内容格式有误", 0L);
+        }
+    }
+
+    private void postcardShare(final long token, final String callbackId, final long pageGen) {
+        final PostcardJobGuard.Ticket ticket;
+        final File file;
+        final Intent chooser;
+        synchronized (postcardLock) {
+            if (postcardTicket == null || postcardTicket.token != token || postcardFile == null
+                    || !postcardGuard.isCurrent(postcardTicket)) {
+                postcardFail(callbackId, pageGen, "stale", "明信片已失效，请重新生成", 0L);
+                return;
+            }
+            ticket = postcardTicket;
+            file = postcardFile;
+        }
+        try {
+            chooser = PostcardSharer.buildChooser(file);
+        } catch (PostcardException e) {
+            postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+            return;
+        } catch (Throwable t) {
+            postcardFail(callbackId, pageGen, "share_failed", "暂时无法打开系统分享", 0L);
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    startActivity(chooser);
+                    synchronized (postcardLock) {
+                        if (postcardTicket == ticket) {
+                            postcardGuard.finish(ticket);
+                            postcardTicket = null;
+                            postcardFile = null;
+                        }
+                    }
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("ok", true);
+                        o.put("op", "share");
+                        o.put("callbackId", callbackId == null ? "" : callbackId);
+                        o.put("pageGen", pageGen);
+                        o.put("token", token);
+                        deliverPostcardResult(o.toString());
+                    } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    postcardFail(callbackId, pageGen, "share_failed", "暂时无法打开系统分享", 0L);
+                }
+            }
+        });
+    }
+
+    private void postcardCancel(long token) {
+        synchronized (postcardLock) {
+            if (postcardTicket == null) return;
+            if (token > 0L && postcardTicket.token != token) return;
+            PostcardJobGuard.Ticket t = postcardTicket;
+            File f = postcardFile;
+            postcardTicket = null;
+            postcardFile = null;
+            postcardAssetId = 0L;
+            postcardGuard.cancel();
+            if (t != null && f != null) PostcardFiles.discard(getCacheDir(), f);
+        }
+    }
 
     private void deliverStoryResult(final String json) {
         if (webView == null) return;
@@ -4048,6 +4311,38 @@ public class MainActivity extends Activity {
     }
 
     private class Bridge {
+        @JavascriptInterface
+        public String postcardTemplates() {
+            try {
+                JSONArray arr = new JSONArray();
+                for (PostcardTemplate t : PostcardTemplate.values()) {
+                    JSONObject o = new JSONObject();
+                    o.put("id", t.id);
+                    o.put("name", t.displayName);
+                    o.put("version", PostcardTemplate.VERSION);
+                    arr.put(o);
+                }
+                return arr.toString();
+            } catch (Throwable t) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public void postcardPrepare(long assetId, String payloadJson, String callbackId, long pageGen) {
+            MainActivity.this.postcardPrepare(assetId, payloadJson, callbackId, pageGen);
+        }
+
+        @JavascriptInterface
+        public void postcardShare(long token, String callbackId, long pageGen) {
+            MainActivity.this.postcardShare(token, callbackId, pageGen);
+        }
+
+        @JavascriptInterface
+        public void postcardCancel(long token) {
+            MainActivity.this.postcardCancel(token);
+        }
+
         @JavascriptInterface
         public void storyRequest(String requestJson) {
             if (storyStore == null) return;

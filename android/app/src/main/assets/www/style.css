@@ -1450,6 +1450,29 @@ button.row:active { opacity: .65; }
 .story-actions .btn.primary { margin-left: auto; }
 .story-actions .btn:disabled { opacity: .45; }
 .story-privacy { font-size: 11.5px; line-height: 1.55; color: var(--text-2); }
-.mem-story-btn { width: 100%; height: 40px; margin-top: 8px; justify-content: center; border-radius: 13px; background: var(--surface); color: var(--text); font-size: 13.5px; }
+
+/* stage7: 回忆明信片 */
+#postcardSheet { z-index: 48; }
+.postcard-sheet { max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; }
+.postcard-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 18px 18px; overflow-y: auto; }
+.postcard-preview { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 3/4; max-height: 38vh; border: 1px solid var(--divider); border-radius: 16px; overflow: hidden; background: var(--surface); }
+.postcard-preview img { display: block; width: 100%; height: 100%; object-fit: contain; background: #F7F2E8; }
+.postcard-placeholder { font-size: 13px; color: var(--text-2); letter-spacing: .08em; }
+.postcard-label { display: block; margin-bottom: 6px; font-size: 12.5px; color: var(--text-2); }
+.postcard-input { width: 100%; box-sizing: border-box; height: 46px; padding: 0 13px; border: 1px solid var(--divider); border-radius: 13px; background: var(--surface); color: var(--text); font-family: var(--sans); font-size: 15px; -webkit-user-select: text; user-select: text; }
+.postcard-input:focus { outline: none; border-color: var(--accent); }
+.postcard-count { margin-top: 5px; text-align: right; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.postcard-count.over { color: var(--danger); }
+.postcard-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--divider); font-size: 14.5px; color: var(--text); }
+.postcard-row:last-of-type { border-bottom: 1px solid var(--divider); }
+.postcard-msg { min-height: 18px; font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.postcard-msg.err { color: var(--danger); }
+.postcard-msg.ok { color: var(--link); }
+.postcard-note { margin: 9px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--text-2); }
+.postcard-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.postcard-actions .btn { height: 44px; padding: 0 14px; white-space: nowrap; }
+.postcard-actions .btn.primary { margin-left: auto; }
+.postcard-actions .btn:disabled { opacity: .45; }
+.mem-story-btn, .mem-postcard-btn { width: 100%; height: 40px; margin-top: 8px; justify-content: center; border-radius: 13px; background: var(--surface); color: var(--text); font-size: 13.5px; }
 .info-story-row { align-items: center; }
 .info-story-row .btn { flex: none; height: 34px; padding: 0 12px; border-radius: 10px; }

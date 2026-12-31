@@ -282,6 +282,43 @@
   </div>
 </div>
 
+<div id="postcardSheet" class="sheet-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="postcardTitle">
+  <div class="sheet-backdrop" data-close="postcard"></div>
+  <div class="sheet postcard-sheet">
+    <div class="sheet-head">
+      <div class="sheet-grip"></div>
+      <div class="sheet-title" id="postcardTitle">回忆明信片</div>
+      <button class="icon-btn sheet-close" id="postcardCloseBtn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="postcard-body">
+      <div class="postcard-preview" id="postcardPreviewWrap">
+        <img id="postcardImg" class="hidden" alt="明信片预览" draggable="false">
+        <div class="postcard-placeholder" id="postcardPlaceholder">拾光 · 那年今日</div>
+      </div>
+      <div class="postcard-msg" id="postcardMsg" role="status" aria-live="polite"></div>
+      <div id="postcardForm">
+        <label class="postcard-label" for="postcardCaption">写一句话（可选）</label>
+        <input id="postcardCaption" class="postcard-input" type="text" inputmode="text" placeholder="在这张明信片上留一句话…" autocomplete="off" autocorrect="off" spellcheck="false">
+        <div class="postcard-count" id="postcardCount">0/60</div>
+        <div class="postcard-row"><span>显示年份</span><button class="switch" id="postcardShowYear" role="switch" aria-checked="true" aria-label="显示年份"><i></i></button></div>
+        <div class="postcard-row"><span>显示地点</span><button class="switch" id="postcardShowLoc" role="switch" aria-checked="false" aria-label="显示地点"><i></i></button></div>
+        <div class="postcard-note" id="postcardPreviewMeta"></div>
+        <div class="postcard-actions">
+          <button class="btn" id="postcardCancelBtn" type="button">取消</button>
+          <button class="btn primary" id="postcardGenerateBtn" type="button">生成预览</button>
+        </div>
+      </div>
+      <div id="postcardAfter" class="hidden">
+        <div class="postcard-note">仅分享这张成图，不带位置、EXIF 或照片故事；成图只保存在应用私有临时目录。</div>
+        <div class="postcard-actions">
+          <button class="btn" id="postcardCloseAfterBtn" type="button">关闭</button>
+          <button class="btn primary" id="postcardShareBtn" type="button">分享明信片</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="albumSheet" class="sheet-wrap hidden">
   <div class="sheet-backdrop" data-close="album"></div>
   <div class="sheet">

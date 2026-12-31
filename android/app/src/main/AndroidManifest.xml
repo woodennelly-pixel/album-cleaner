@@ -44,6 +44,11 @@
       android:configChanges="orientation|screenSize|keyboardHidden|uiMode|smallestScreenSize|screenLayout"
       android:screenOrientation="sensor" />
     <provider
+      android:name=".postcard.PostcardFileProvider"
+      android:authorities="com.self.albumclean.postcard"
+      android:exported="false"
+      android:grantUriPermissions="true" />
+    <provider
       android:name=".UpdateApkProvider"
       android:authorities="com.self.albumclean.update"
       android:exported="false"
