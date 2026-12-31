@@ -4420,7 +4420,7 @@ public class MainActivity extends Activity {
             final Uri uri = postcardSourceUri(assetId);
             if (uri == null) { postcardFail(callbackId, pageGen, "bad_source", "照片不在可用索引中，请返回相册刷新", 0L); return; }
             JSONObject req = new JSONObject(payloadJson == null ? "" : payloadJson);
-            PostcardTemplate tpl = PostcardTemplate.fromId(req.optString("template", "shiguang"));
+            PostcardTemplate tpl = PostcardTemplate.fromId(req.optString("template", "today"));
             if (tpl == null) { postcardFail(callbackId, pageGen, "bad_spec", "不支持的明信片样式", 0L); return; }
             final PostcardSpec spec = PostcardSpec.builder(tpl)
                     .caption(req.optString("caption", ""))
@@ -4430,6 +4430,7 @@ public class MainActivity extends Activity {
                     .sourceLabel(req.optString("sourceLabel", "那年今日"))
                     .city(req.optString("city", ""))
                     .showLocation(req.optBoolean("showLocation", false))
+                    .time(req.optString("time", ""))
                     .build();
             final String identity = postcardIdentity(assetId);
             final PostcardJobGuard.Ticket ticket;
