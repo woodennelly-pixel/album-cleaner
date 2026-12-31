@@ -68,8 +68,11 @@ public class StoryStore {
         try { io.shutdownNow(); } catch (Throwable ignored) {}
     }
 
-    public void forgetDeleted(final String vol, final long rawId) {
+    public void forgetDeleted(final String vol, final long rawId, final String rel,
+                              final String name, final long size, final long taken,
+                              final long added, final String mime) {
         if (vol == null || vol.isEmpty() || rawId <= 0) return;
+        if (name == null || name.isEmpty() || size < 0 || taken < 0 || added < 0) return;
         try {
             Future<?> done = io.submit(new Runnable() {
                 @Override public void run() {
@@ -77,12 +80,34 @@ public class StoryStore {
                         Loaded loaded = load();
                         if (loaded == null) return;
                         String key = keyOfRaw(vol, rawId);
-                        if (loaded.stories.remove(key) != null) writeRoot(loaded.root);
+                        JSONObject rec = loaded.stories.optJSONObject(key);
+                        if (rec == null) return;
+                        if (!matchesDeleted(rec, vol, rawId, rel, name, size, taken, added, mime)) return;
+                        loaded.stories.remove(key);
+                        writeRoot(loaded.root);
                     } catch (Throwable ignored) {}
                 }
             });
             done.get(3, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
+    }
+
+    // 只有系统回收站中的条目与故事记录的全部身份字段一致时才删除；
+    // 旧回调、ID 复用或任一字段缺失/变化都保留记录，避免误删新故事。
+    private static boolean matchesDeleted(JSONObject rec, String vol, long rawId,
+                                          String rel, String name, long size,
+                                          long taken, long added, String mime) {
+        try {
+            if (rec == null || vol == null || name == null || name.isEmpty()) return false;
+            return StoryIdentity.matches(
+                    rec.optString("vol", ""), rec.optLong("rowId", -1L), rec.optLong("size", -1L),
+                    rec.optLong("taken", -1L), rec.optLong("added", -1L), rec.optString("mime", ""),
+                    rec.optString("nameHash", ""), rec.optString("pathHash", ""),
+                    vol, rawId, size, taken, added, mime,
+                    sha256Hex(name), sha256Hex(rel == null ? "" : rel));
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static class Identity {

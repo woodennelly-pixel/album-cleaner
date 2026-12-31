@@ -1941,6 +1941,7 @@ public class MainActivity extends Activity {
                         String volume = colStr(c, MediaStore.MediaColumns.VOLUME_NAME);
                         String mime = colStr(c, MediaStore.MediaColumns.MIME_TYPE);
                         long genAdded = colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L);
+                        String rel = colStr(c, MediaStore.MediaColumns.RELATIVE_PATH);
                         String owner = colStr(c, MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
                         long uid = (rawId << 1) | (video ? 1L : 0L);
                         JSONObject o = new JSONObject();
@@ -1949,7 +1950,7 @@ public class MainActivity extends Activity {
                         o.put("rawId", rawId);
                         o.put("n", name);
                         o.put("s", size);
-                        o.put("p", colStr(c, MediaStore.MediaColumns.RELATIVE_PATH));
+                        o.put("p", rel);
                         o.put("v", volume);
                         o.put("owner", owner);
                         o.put("m", mime);
@@ -1960,7 +1961,7 @@ public class MainActivity extends Activity {
                         // 只有身份快照完整时才下发一次性彻底删除标记（tk）。
                         if (trashed == 1 && sizeKnown >= 0 && genAdded >= 0 && !name.isEmpty() && !volume.isEmpty() && !mime.isEmpty()) {
                             String tk = newPurgeToken();
-                            PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime, genAdded);
+                            PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime, genAdded, rel, dt, da);
                             synchronized (purgeLock) { purgeTokens.put(tk, sn); }
                             eligible.add(sn);
                             o.put("tk", tk);
@@ -2014,8 +2015,12 @@ public class MainActivity extends Activity {
         final long size;
         final String mime;
         final long generationAdded;
+        final String relPath;
+        final long dateTaken;
+        final long dateAdded;
 
-        PurgeSnapshot(String token, long uid, long rawId, boolean video, String volume, String name, long size, String mime, long generationAdded) {
+        PurgeSnapshot(String token, long uid, long rawId, boolean video, String volume, String name, long size, String mime, long generationAdded,
+                      String relPath, long dateTaken, long dateAdded) {
             this.token = token;
             this.uid = uid;
             this.rawId = rawId;
@@ -2025,6 +2030,9 @@ public class MainActivity extends Activity {
             this.size = size;
             this.mime = mime;
             this.generationAdded = generationAdded;
+            this.relPath = relPath == null ? "" : relPath;
+            this.dateTaken = dateTaken;
+            this.dateAdded = dateAdded;
         }
     }
 
@@ -2564,7 +2572,7 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         String state = verifyAfterPurge(sn);
                         if ("deleted".equals(state) && !sn.video && storyStore != null) {
-                            storyStore.forgetDeleted(sn.volume, sn.rawId);
+                            storyStore.forgetDeleted(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size, sn.dateTaken, sn.dateAdded, sn.mime);
                         }
                         String note;
                         if ("deleted".equals(state)) note = "系统已确认请求，媒体库当前查不到这一项";
@@ -2598,7 +2606,7 @@ public class MainActivity extends Activity {
                             String st = verifyAfterPurge(sn);
                             if ("deleted".equals(st)) {
                                 deleted++;
-                                if (!sn.video && storyStore != null) storyStore.forgetDeleted(sn.volume, sn.rawId);
+                                if (!sn.video && storyStore != null) storyStore.forgetDeleted(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size, sn.dateTaken, sn.dateAdded, sn.mime);
                             }
                             else if ("stillTrashed".equals(st)) still++;
                             else if ("exists".equals(st)) exists++;
