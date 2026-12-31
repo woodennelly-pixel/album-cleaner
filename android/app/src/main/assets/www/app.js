@@ -4,7 +4,9 @@
   var LS_STATE = 'albumclean_state_v1';
   var LS_HINT = 'albumclean_hint_v1';
   var LS_THEME = 'albumclean_theme_v1';
+  var LS_SYSTRASH_HELP = 'albumclean_systrash_help_v1';
   var LARGE = 50 * 1024 * 1024;
+  var autoUpdateTimer = 0;
 
   var S = {
     perm: 'none',
@@ -16,7 +18,7 @@
     filter: { type: 'all', month: null, year: null, album: null },
     randomMode: false,
     similar: { status: 'idle', done: 0, total: 0, entries: [], groups: [], picked: {}, skipped: {}, limit: 12, month: null, type: 'all' },
-    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null },
+    sysTrash: { loading: false, data: null, error: '', shown: 40, busy: false, lastReport: null, pendingTk: '', pendingBatchTk: '', helpOpen: false },
     pending: [],
     deck: [],
     history: [],
@@ -33,20 +35,28 @@
     previewList: [],
     previewIndex: 0,
     previewSource: '',
-    memory: { mode: 'random', list: [], idx: 0, lastId: 0 },
+    memory: { mode: 'random', list: [], idx: 0, lastId: 0, viewId: 0, shownId: 0, drag: null },
     deckPos: 0,
     deckReset: false,
     cardAnim: false,
     albumTarget: null,
+    albumTargetGen: -1,
     albumSearch: '',
     confirmFn: null,
+    confirmKind: '',
+    confirmCancelFn: null,
     toastTimer: null,
     hintShown: false,
     stackEls: [],
     previewSpring: null,
     liveCache: {},
     liveErrFor: null,
-    theme: 'system'
+    deckTouching: false,
+    deckSwipeCancel: null,
+    theme: 'system',
+    update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' },
+    story: { open: false, gen: 0, reqSeq: 0, reqId: '', op: '', targetId: 0, target: null, identity: null, original: '', rev: 0, exists: false, loading: false, loadedOk: false, saving: false, deleting: false, saveText: '', rid: '', proof: '', getMode: '', refreshDraft: '' },
+    postcard: { open: false, viewId: 0, mode: 'random', shownId: 0, assetId: 0, snapshot: null, template: 'blindbox', sourceLabel: '回忆盲盒', baseYear: '', baseDate: '', baseTime: '', baseCity: '', seq: 0, reqId: '', shareReqId: '', busy: false, sharing: false, shared: false, phase: 'form', token: 0 }
   };
 
   var THRESH = 100;
@@ -233,7 +243,7 @@ function cardThumbUrl(a) {
   function pickRandomOldAsset() {
     if (!S.assets.length) return null;
     var now = Date.now();
-    var unprocessed = S.assets.filter(function (a) { return !isProcessed(a); });
+    var unprocessed = S.assets.filter(function (a) { return !isProcessed(a) && !isFoldedForDisplay(a); });
     var old = unprocessed.filter(function (a) { return (now - (a.d || 0)) > 365 * 864e5; });
     var pool = old.length ? old : unprocessed;
     if (!pool.length) return null;
@@ -278,7 +288,7 @@ function cardThumbUrl(a) {
     var out = [];
     for (var i = 0; i < S.assets.length; i++) {
       var a = S.assets[i];
-      if (!isProcessed(a)) out.push(a);
+      if (!isProcessed(a) && !isFoldedForDisplay(a)) out.push(a);
     }
     return out;
   }
@@ -583,6 +593,13 @@ function cardThumbUrl(a) {
     }
   }
 
+  function cancelDeckSwipe() {
+    var fn = S.deckSwipeCancel;
+    S.deckSwipeCancel = null;
+    S.deckTouching = false;
+    if (fn) { try { fn(); } catch (e) {} }
+  }
+
   function bindSwipe(el, a) {
     var x = 0, y = 0;
     var pid = null, dragging = false, moved = false, t0 = 0, sx = 0, sy = 0;
@@ -671,6 +688,27 @@ function cardThumbUrl(a) {
       if (hintTrash) hintTrash.style.opacity = '0';
       if (hintKeep) hintKeep.style.opacity = '0';
       setStackProgress(0);
+    }
+
+    function cancelActive() {
+      if (!dragging && pid == null) {
+        if (S.deckTouching) S.deckTouching = false;
+        return;
+      }
+      dragging = false;
+      pid = null;
+      S.deckTouching = false;
+      stopSprings();
+      x = 0; y = 0; axis = null; moved = false; hist = [];
+      if (prevEl) removePrev();
+      if (el.isConnected) {
+        el.style.transform = cardTransform(0, 0);
+        el.style.opacity = '1';
+        if (hintTrash) hintTrash.style.opacity = '0';
+        if (hintKeep) hintKeep.style.opacity = '0';
+        setStackProgress(0);
+      }
+      if (S.deckSwipeCancel === cancelActive) S.deckSwipeCancel = null;
     }
 
     function snapBackHorizontal(vx) {
@@ -765,6 +803,8 @@ function cardThumbUrl(a) {
       if (S.busy || S.cardAnim || topDeckAsset() !== a || e.button === 2) return;
       stopSprings();
       dragging = true; moved = false; pid = e.pointerId;
+      S.deckTouching = true;
+      S.deckSwipeCancel = cancelActive;
       axis = null;
       sx = e.clientX - x; sy = e.clientY - y;
       t0 = performance.now();
@@ -816,6 +856,9 @@ function cardThumbUrl(a) {
     function finish(e) {
       if (!dragging || e.pointerId !== pid) return;
       dragging = false;
+      pid = null;
+      S.deckTouching = false;
+      if (S.deckSwipeCancel === cancelActive) S.deckSwipeCancel = null;
       var dt = performance.now() - t0;
       var v = velocity();
       if (!moved && dt < 450) {
@@ -835,7 +878,9 @@ function cardThumbUrl(a) {
       var px = x + Motion.project(v.vx);
       var vertical = Math.abs(y) > Math.abs(x) * 0.8 && Math.abs(py) >= Math.abs(px);
       if (vertical && Math.abs(y) > 24 && Math.abs(py) > THRESH) {
-        finalizeSwipe(py < 0 ? 'trash' : 'keep', el, a, x, y, v.vx, v.vy);
+        if (!finalizeSwipe(py < 0 ? 'trash' : 'keep', el, a, x, y, v.vx, v.vy)) {
+          springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+        }
         return;
       }
       springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
@@ -843,9 +888,11 @@ function cardThumbUrl(a) {
     el.addEventListener('pointerup', finish);
     el.addEventListener('pointercancel', function (e) {
       if (!dragging || e.pointerId !== pid) return;
-      dragging = false; pid = null;
-      if (prevEl) removePrev();
-      springTo(0, 0, 0, 0, 1.0, 0.34);
+      cancelActive();
+    });
+    el.addEventListener('lostpointercapture', function (e) {
+      if (!dragging || e.pointerId !== pid || e.target !== el) return;
+      cancelActive();
     });
   }
 
@@ -1335,7 +1382,7 @@ function cardThumbUrl(a) {
     pv.addEventListener('pointerup', finish);
     pv.addEventListener('pointercancel', cancelDrag);
     pv.addEventListener('lostpointercapture', function (e) {
-      if (dragging && e.pointerId === pid) finish(e);
+      if (dragging && e.pointerId === pid && e.target === pv) finish(e);
     });
   }
 
@@ -1364,6 +1411,7 @@ function cardThumbUrl(a) {
     var cur = validAccessible(a);
     if (!cur) { toast('这项内容已不可访问'); closePreview(); return; }
     if (S.state.trash[cur.id]) return;
+    if (!guardUncertainLive(cur, act)) return;
     if (!applyDecision(cur, act)) { toast('保存失败，请重试'); return; }
     haptic(act === 'trash' ? 14 : 10);
     recomputeDeck();
@@ -1566,8 +1614,11 @@ function cardThumbUrl(a) {
   }
 
   function openAlbumSheet(target) {
-    S.albumTarget = target || topDeckAsset() || null;
-    if (!S.albumTarget) { toast('先选一张照片'); return; }
+    var a = target || topDeckAsset() || null;
+    var why = albumTargetBlockReason(a);
+    if (why) { toast(why); return false; }
+    S.albumTarget = a;
+    S.albumTargetGen = S.liveScanGen;
     S.albumSearch = '';
     $('albumSearch').value = '';
     $('albumNewInput').value = '';
@@ -1575,12 +1626,22 @@ function cardThumbUrl(a) {
     renderAlbumList();
     if (sheetCtl.album) sheetCtl.album.open();
     else { $('albumSheet').classList.remove('hidden'); syncBack(); }
+    return true;
+  }
+
+  function albumTargetBlockReason(a) {
+    if (!a) return '先选一张照片';
+    if (!validAccessible(a)) return '这张内容已不可访问';
+    if (isCompanionVideo(a)) return '实况附片仅供预览';
+    if (liveInfoUncertain(a)) return '实况信息尚未确认，请稍后再试';
+    return '';
   }
 
   function closeAlbumSheet() {
     if (sheetCtl.album) sheetCtl.album.close();
     else { $('albumSheet').classList.add('hidden'); syncBack(); }
     S.albumTarget = null;
+    S.albumTargetGen = -1;
   }
 
   function pendingAlbumCounts() {
@@ -1831,6 +1892,19 @@ function cardThumbUrl(a) {
     if (!a) return;
     $('infoTitle').textContent = a.t === 'v' ? '视频信息' : (a.sc ? '截图信息' : '照片信息');
     $('infoBody').innerHTML = infoRowsHtml(a);
+  }
+  function openLiveCompanion(a) {
+    if (a && a.t === 'i' && a.liveVid != null) {
+      if (liveInfoUncertain(a)) resolveLiveInfo(a, { retry: true });
+      if (liveInfoUncertain(a)) { toast('实况信息尚未确认，请稍后再试'); return; }
+    }
+    var v = liveCompanionOf(a);
+    if (!v) { toast('没有可用的实况附片'); return; }
+    var cur = validAccessible(v);
+    if (!cur) { toast('实况附片已不可访问'); return; }
+    closeInfoSheet();
+    S.previewOverride = [cur];
+    openPreview(cur, 'companion');
   }
 
   function openInfoSheet(a) {
@@ -2297,8 +2371,25 @@ function cardThumbUrl(a) {
   // ---------- trash page ----------
 
   function openTrash() {
+    if (S.screen === 'trash') retryFailedTrashLive();
     showScreen('trash');
     renderTrash();
+  }
+
+  function retryFailedTrashLive() {
+    if (S.liveScanTimer || S.liveScanActive) return;
+    var t = trashInfo();
+    if (!t || !t.items || !t.items.length) return;
+    var seen = {};
+    for (var i = 0; i < t.items.length; i++) {
+      var owner = livePairOwnerOf(t.items[i]);
+      if (!owner) continue;
+      var k = String(owner.id);
+      if (seen[k]) continue;
+      seen[k] = true;
+      if (S.liveCache && Object.prototype.hasOwnProperty.call(S.liveCache, k)) continue;
+      resolveLiveInfo(owner, { retry: true });
+    }
   }
 
   function renderTrash() {
@@ -2365,6 +2456,229 @@ function cardThumbUrl(a) {
   }
 
   // ---------- settings ----------
+
+  // ---------- in-app update ----------
+  function updateStatusText() {
+    var u = S.update;
+    if (u.state === 'checking') return '检查中…';
+    if (u.state === 'downloading') return (u.percent >= 0 ? '下载中 ' + u.percent + '%' : '下载中…');
+    if (u.state === 'verifying') return '校验中…';
+    if (u.state === 'permission') return '待允许安装';
+    if (u.state === 'installing') return '待系统安装';
+    if (u.state === 'available') return '可更新 v' + u.version;
+    if (u.state === 'error') return '失败';
+    if (u.state === 'uptodate') return '已是最新';
+    return '检查';
+  }
+  function updateHintText() {
+    var u = S.update;
+    if (u.state === 'checking') return '正在获取最新版本信息…';
+    if (u.state === 'downloading' || u.state === 'verifying') return u.message || '正在下载安装包…';
+    if (u.state === 'permission') return u.message || '请允许“遇影”安装应用';
+    if (u.state === 'installing') return u.message || '请在弹出的系统界面完成安装';
+    if (u.state === 'available') return (u.size ? '安装包约 ' + fmtSize(u.size) : '发现新版本') + '，点击下载更新';
+    if (u.state === 'error') return u.message || '检查失败，点击重试';
+    if (u.state === 'uptodate') return '当前已是最新版本';
+    return '从 GitHub 获取新版安装包，确认后安装';
+  }
+  function syncUpdateUI() {
+    var vals = document.querySelectorAll('[data-update-status]');
+    var i;
+    for (i = 0; i < vals.length; i++) vals[i].textContent = updateStatusText();
+    var hints = document.querySelectorAll('[data-update-msg]');
+    for (i = 0; i < hints.length; i++) hints[i].textContent = updateHintText();
+  }
+  function releaseDateText(raw) {
+    var m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw || ''));
+    return m ? m[1] : '';
+  }
+  function releaseInlineFormat(s) {
+    return String(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '$1');
+  }
+  function releaseNotesHtml(raw) {
+    var txt = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n');
+    if (txt.length > 4000) txt = txt.slice(0, 4000);
+    txt = txt.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+    var lines = txt.split('\n'), html = '', inList = false;
+    function closeList() { if (inList) { html += '</ul>'; inList = false; } }
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/\s+$/, '').replace(/^\s+/, '');
+      if (!line) { closeList(); continue; }
+      var mh = /^#{1,6}\s*(.+)$/.exec(line);
+      if (mh) { closeList(); html += '<div class="ud-nh">' + releaseInlineFormat(esc(mh[1])) + '</div>'; continue; }
+      var mb = /^[-*•·]\s+(.+)$/.exec(line);
+      if (mb) { if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + releaseInlineFormat(esc(mb[1])) + '</li>'; continue; }
+      closeList();
+      html += '<p>' + releaseInlineFormat(esc(line)) + '</p>';
+    }
+    closeList();
+    if (!html) html = '<p>修复已知问题，提升稳定性与使用体验。</p>';
+    return html;
+  }
+  function offerUpdate(res) {
+    var ver = res && res.version ? String(res.version) : '';
+    if (!ver || !$('updateDialog')) return;
+    var meta = 'v' + ver;
+    var dt = releaseDateText(res.published);
+    if (dt) meta += ' · ' + dt;
+    $('udMeta').textContent = meta;
+    $('udNotes').innerHTML = releaseNotesHtml(res.notes);
+    $('updateDialog').classList.remove('hidden');
+    syncBack();
+  }
+  function closeUpdateDialog() {
+    var d = $('updateDialog');
+    if (!d || d.classList.contains('hidden')) return;
+    d.classList.add('hidden');
+    syncBack();
+  }
+  function onUpdateDialogDownload() {
+    closeUpdateDialog();
+    startUpdateDownload();
+  }
+  function onUpdateCheckClick() {
+    var u = S.update;
+    if (u.checking || u.downloading) { toast(u.checking ? '正在检查更新，请稍候' : '更新正在进行中，请稍候'); return; }
+    haptic(6);
+    if (u.state === 'permission' || u.state === 'installing') { startUpdateDownload(); return; }
+    if (u.available && u.version) { offerUpdate({ version: u.version, size: u.size, notes: u.notes, published: u.published }); return; }
+    checkForUpdate(true);
+  }
+  function checkForUpdate(manual) {
+    if (manual && autoUpdateTimer) { clearTimeout(autoUpdateTimer); autoUpdateTimer = 0; }
+    var u = S.update;
+    if (u.checking || u.downloading) return;
+    if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') {
+      if (manual) toast('当前版本不支持应用内更新');
+      return;
+    }
+    u.checking = true;
+    u.manual = !!manual;
+    u.state = 'checking';
+    u.message = '';
+    syncUpdateUI();
+    try {
+      window.bridge.checkUpdate(!!manual);
+    } catch (e) {
+      u.checking = false;
+      u.state = 'error';
+      u.message = '检查更新失败，请稍后重试';
+      syncUpdateUI();
+      if (manual) toast(u.message);
+    }
+  }
+  function startUpdateDownload() {
+    var u = S.update;
+    if (u.downloading) return;
+    if (!window.bridge || typeof window.bridge.downloadUpdate !== 'function') {
+      toast('当前版本不支持应用内更新');
+      return;
+    }
+    u.downloading = true;
+    u.state = 'downloading';
+    u.percent = -1;
+    u.message = '正在准备下载…';
+    syncUpdateUI();
+    try {
+      window.bridge.downloadUpdate();
+    } catch (e) {
+      u.downloading = false;
+      u.state = 'error';
+      u.message = '无法开始下载更新';
+      syncUpdateUI();
+      toast(u.message);
+    }
+  }
+  window.onUpdateCheck = function (raw) {
+    var u = S.update;
+    var res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { res = null; }
+    var manual = !!u.manual;
+    u.checking = false;
+    if (!res || !res.ok) {
+      u.state = 'error';
+      u.message = (res && res.error) ? String(res.error) : '检查更新失败，请稍后重试';
+      syncUpdateUI();
+      if (manual) toast(u.message);
+      return;
+    }
+    u.current = res.current ? String(res.current) : getAppVersion();
+    u.notes = res.notes ? String(res.notes) : '';
+    u.published = res.published ? String(res.published) : '';
+    if (res.available && res.version) {
+      u.available = true;
+      u.version = String(res.version);
+      u.size = +res.size || 0;
+      u.state = 'available';
+      u.message = '';
+      syncUpdateUI();
+      offerUpdate({ version: u.version, size: u.size, notes: u.notes, published: u.published });
+    } else {
+      u.available = false;
+      u.version = '';
+      u.size = 0;
+      u.notes = '';
+      u.published = '';
+      u.state = 'uptodate';
+      u.message = '当前已是最新版本';
+      syncUpdateUI();
+      if (manual) toast('已是最新版本 v' + (u.current || getAppVersion()));
+    }
+  };
+  window.onUpdateDownload = function (raw) {
+    var u = S.update;
+    var res = null;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { res = null; }
+    if (!res || !res.state) return;
+    var st = String(res.state);
+    if (st === 'downloading') {
+      u.downloading = true;
+      u.state = 'downloading';
+      u.percent = (typeof res.percent === 'number') ? res.percent : -1;
+      u.message = res.message || (u.percent >= 0 ? '正在下载更新 ' + u.percent + '%' : '正在下载更新…');
+      syncUpdateUI();
+      return;
+    }
+    if (st === 'verifying') {
+      u.downloading = true;
+      u.state = 'verifying';
+      u.message = res.message || '正在校验安装包…';
+      syncUpdateUI();
+      return;
+    }
+    if (st === 'permission') {
+      u.downloading = false;
+      u.state = 'permission';
+      u.message = res.message || '请在系统设置中允许“遇影”安装未知应用';
+      syncUpdateUI();
+      toast('请允许“遇影”安装应用，返回后继续');
+      return;
+    }
+    if (st === 'installing') {
+      u.downloading = false;
+      u.state = 'installing';
+      u.message = res.message || '已打开系统安装界面，请点击“安装”';
+      syncUpdateUI();
+      toast('请在系统界面点击“安装”完成更新');
+      return;
+    }
+    if (st === 'error' || st === 'permission_denied') {
+      u.downloading = false;
+      u.state = 'error';
+      u.message = res.message || '更新失败，请稍后重试';
+      syncUpdateUI();
+      toast(u.message);
+      return;
+    }
+  };
+  function maybeAutoCheckUpdate() {
+    autoUpdateTimer = 0;
+    try {
+      if (!window.bridge || typeof window.bridge.checkUpdate !== 'function') return;
+      if (S.update.checking || S.update.downloading) return;
+      checkForUpdate(false);
+    } catch (e) {}
+  }
 
   function openSettings() {
     showScreen('settings');
@@ -2806,14 +3120,30 @@ function cardThumbUrl(a) {
   function renderMemory() {
     var box = $('memoryContent');
     if (!box) return;
+    if (S.memory.drag) cancelMemoryDrag();
+    S.memory.viewId = (S.memory.viewId || 0) + 1;
+    var prevShown = S.memory.shownId || 0;
     var mode = S.memory.mode === 'today' ? 'today' : 'random';
     $('memoryTitle').textContent = mode === 'today' ? '那年今日' : '回忆盲盒';
-    var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x); });
+    var prevList = S.memory.list || [];
+    var list = prevList.filter(function (x) { return x && !isProcessed(x) && !isFoldedForDisplay(x); });
+    var removedByFold = prevList.length > 0 && prevList.every(function (x) {
+      return x && !isProcessed(x) && S.liveScanSettled && isFoldedForDisplay(x);
+    });
+    if (mode === 'random' && !list.length && removedByFold) {
+      var replacement = pickRandomOldAsset();
+      if (replacement && !isProcessed(replacement) && !isFoldedForDisplay(replacement)) {
+        S.memory.list = list = [replacement];
+        S.memory.idx = 0;
+        S.memory.lastId = replacement.id;
+      }
+    }
     if (list.length !== (S.memory.list || []).length) {
       S.memory.list = list;
       if ((S.memory.idx || 0) >= list.length) S.memory.idx = 0;
     }
     if (!list.length) {
+      S.memory.shownId = 0;
       var emptyToday = mode === 'today';
       var cleared = !!S.memory.cleared;
       var emptyTitle = emptyToday
@@ -2831,14 +3161,21 @@ function cardThumbUrl(a) {
       return;
     }
     var idx = S.memory.idx || 0;
+    if (prevShown) {
+      for (var si = 0; si < list.length; si++) {
+        if (list[si].id === prevShown) { idx = si; break; }
+      }
+    }
     if (idx < 0) idx = 0;
     if (idx >= list.length) idx = list.length - 1;
     S.memory.idx = idx;
     var a = list[idx];
+    S.memory.shownId = a.id;
     var ago = yearsAgo(a.d);
     var dt = new Date(a.d || 0);
     var y = dt.getFullYear(), m = dt.getMonth() + 1, d = dt.getDate();
     var prefix = ago > 0 ? (ago + ' 年前') : '不久之前';
+    var showInfo = S.prefs.showInfo !== false;
     var html = '<div class="mem-stage">';
     html += '<div class="mem-paper tone-' + (m - 1) % 5 + '">' +
       '<div class="mem-hint mem-hint-keep">↓ 保留</div>' +
@@ -2848,10 +3185,14 @@ function cardThumbUrl(a) {
         '<img draggable="false" src="' + previewThumbUrl(a) + '" alt="">' +
         '<span class="mem-pill">' + (a.t === 'v' ? ('视频 ' + fmtDur(a.du)) : (a.sc ? '截图' : '照片')) + '</span>' +
       '</button>' +
-      '<div class="mem-caption">' + esc(a.n) + '</div>' +
-      '<div class="mem-sub">' + fmtSize(a.s) + (a.b ? ' · ' + esc(a.b) : '') + '</div>' +
+      (showInfo
+        ? '<div class="mem-info">' +
+            '<div class="mem-date-line">' + esc(cardDateText(a)) + '</div>' +
+            '<div class="mem-sub" data-mem-meta="' + a.id + '">' + esc(cardMetaLine(a)) + '</div>' +
+          '</div>'
+        : '') +
       '</div>';
-    html += '<div class="mem-gesture-tip">上滑待删 · 下滑保留 · 点图看大图</div>';
+    html += '<div class="mem-gesture-tip">上滑待删 · 下滑保留' + (mode === 'today' ? ' · 左右切换' : '') + ' · 点图看大图</div>';
     if (mode === 'today' && list.length > 1) {
       html += '<div class="mem-pager">' +
         '<button class="icon-btn glass" data-mem-step="-1" aria-label="上一张"' + (idx <= 0 ? ' disabled' : '') + '>' + icon('back') + '</button>' +
@@ -2861,13 +3202,24 @@ function cardThumbUrl(a) {
     }
     html += '<div class="mem-actions">' +
       '<button class="btn primary" data-mem-again="1">' + icon(mode === 'today' ? 'forward' : 'shuffle') + (mode === 'today' ? '看下一张' : '再翻一张') + '</button>' +
-      '<button class="btn" data-mem-open="' + a.id + '">' + icon('open') + '看大图</button>' +
+      (a.t !== 'v' ? '<button class="btn" data-mem-postcard="' + a.id + '">' + icon('share') + '分享</button>' : '') +
       '</div>';
+    if (storyEligible(a)) html += '<button class="btn mem-story-btn" data-mem-story="' + a.id + '">' + icon('book') + '照片故事</button>';
     html += '<button class="btn text mem-clean" data-mem-clean="' + esc(monthKey(a.d)) + '">整理这个月（' + esc(monthLabel(monthKey(a.d))) + '）</button>';
     html += '</div>';
     box.innerHTML = html;
     var paper = box.querySelector('.mem-paper');
     if (paper) bindMemorySwipe(paper, a);
+    if (showInfo) requestLocation(a, true);
+  }
+
+  function cancelMemoryDrag() {
+    var d = S.memory && S.memory.drag;
+    if (!d) return;
+    S.memory.drag = null;
+    if (typeof d.cancel === 'function') {
+      try { d.cancel(); } catch (e) {}
+    }
   }
 
   function flyMemoryOut(el, action, vx, vy) {
@@ -2920,6 +3272,7 @@ function cardThumbUrl(a) {
   function bindMemorySwipe(el, a) {
     var x = 0, y = 0;
     var pid = null, dragging = false, moved = false, t0 = 0, sx = 0, sy = 0;
+    var dragToken = null;
     var hist = [];
     var xSpring = null, ySpring = null;
     var hintTrash = el.querySelector('.mem-hint-trash');
@@ -2968,7 +3321,12 @@ function cardThumbUrl(a) {
       if (!dragging || e.pointerId !== pid) return;
       var now = performance.now();
       x = e.clientX - sx; y = e.clientY - sy;
-      if (Math.abs(x) > 6 || Math.abs(y) > 6) moved = true;
+      if (Math.abs(x) > 6 || Math.abs(y) > 6) {
+        if (!moved) {
+          moved = true;
+          try { el.setPointerCapture(pid); } catch (err) {}
+        }
+      }
       hist.push({ t: now, x: e.clientX, y: e.clientY });
       while (hist.length > 2 && now - hist[0].t > 90) hist.shift();
       apply();
@@ -2977,19 +3335,29 @@ function cardThumbUrl(a) {
     function cleanup() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    }
+
+    function cancelActive() {
+      dragging = false; pid = null;
+      dragToken = null;
+      if (S.memory && S.memory.drag && S.memory.drag.el === el) S.memory.drag = null;
+      cleanup();
+      stopSprings();
+      if (el.isConnected) springTo(0, 0, 0, 0, 1, 0.34);
     }
 
     function onCancel(e) {
       if (!dragging || (e && e.pointerId !== pid)) return;
-      dragging = false; pid = null;
-      cleanup();
-      springTo(0, 0, 0, 0, 1, 0.34);
+      cancelActive();
     }
 
     function onUp(e) {
       if (!dragging || e.pointerId !== pid) return;
+      var tok = dragToken;
       dragging = false; pid = null;
+      dragToken = null;
+      if (S.memory && S.memory.drag === tok) S.memory.drag = null;
       cleanup();
       var dt = performance.now() - t0;
       var v = velocity();
@@ -3002,8 +3370,36 @@ function cardThumbUrl(a) {
       var px = x + Motion.project(v.vx);
       var vertical = Math.abs(y) > Math.abs(x) * 0.8 && Math.abs(py) >= Math.abs(px);
       if (vertical && Math.abs(y) > 24 && Math.abs(py) > THRESH) {
+        if (!tok || tok.id !== a.id || tok.viewId !== S.memory.viewId || tok.gen !== S.liveScanGen ||
+            !el.isConnected || S.screen !== 'memory' || S.byId[a.id] !== a || !validAccessible(a) || S.busy) {
+          stopSprings();
+          if (el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+          return;
+        }
         stopSprings();
-        finalizeMemorySwipe(el, a, py < 0 ? 'trash' : 'keep', x, y, v.vx, v.vy);
+        var done = finalizeMemorySwipe(el, a, py < 0 ? 'trash' : 'keep', x, y, v.vx, v.vy);
+        if (!done && el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+        return;
+      }
+      var horizontal = S.memory.mode === 'today' && Math.abs(x) > Math.abs(y) * 1.2 &&
+        Math.abs(px) >= Math.abs(py) && Math.abs(px) > 72;
+      if (horizontal) {
+        if (!tok || tok.id !== a.id || tok.viewId !== S.memory.viewId || tok.gen !== S.liveScanGen ||
+            !el.isConnected || S.screen !== 'memory' || S.byId[a.id] !== a || !validAccessible(a) || S.busy) {
+          stopSprings();
+          if (el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+          return;
+        }
+        var l = S.memory.list || [];
+        var ni = (S.memory.idx || 0) + (x < 0 ? 1 : -1);
+        if (ni >= 0 && ni < l.length) {
+          S.memory.shownId = 0;
+          S.memory.idx = ni;
+          renderMemory();
+          haptic(6);
+        } else {
+          springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+        }
         return;
       }
       springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
@@ -3012,8 +3408,11 @@ function cardThumbUrl(a) {
     el.addEventListener('pointerdown', function (e) {
       if (S.busy || e.button === 2) return;
       if (e.target.closest('.mem-actions, .mem-clean, .mem-pager, .memory-empty')) return;
+      if (S.memory.drag) cancelMemoryDrag();
       stopSprings();
       dragging = true; moved = false; pid = e.pointerId;
+      dragToken = { id: a.id, viewId: S.memory.viewId, gen: S.liveScanGen, el: el, cancel: cancelActive };
+      S.memory.drag = dragToken;
       sx = e.clientX - x; sy = e.clientY - y;
       t0 = performance.now();
       h = el.offsetHeight || h;
@@ -3023,11 +3422,28 @@ function cardThumbUrl(a) {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
     });
+    el.addEventListener('lostpointercapture', function (e) {
+      if (dragging && e.pointerId === pid && e.target === el) cancelActive();
+    });
   }
 
   function onMemoryClick(e) {
     if (performance.now() < (S.memSuppressClick || 0)) { e.preventDefault(); return; }
-    if (e.target.closest('[data-mem-random]')) { openMemory('random'); return; }
+    var postcardBtn = e.target.closest('[data-mem-postcard]');
+    if (postcardBtn) {
+      var pid = parseInt(postcardBtn.getAttribute('data-mem-postcard'), 10);
+      var pa = S.byId[pid];
+      if (pa) openPostcard(pa);
+      return;
+    }
+    var storyBtn = e.target.closest('[data-mem-story]');
+    if (storyBtn) {
+      var sid = parseInt(storyBtn.getAttribute('data-mem-story'), 10);
+      var sa = S.byId[sid];
+      if (sa) openStoryEditor(sa);
+      return;
+    }
+    if (e.target.closest('[data-mem-random]')) { S.memory.shownId = 0; openMemory('random'); return; }
     if (e.target.closest('[data-mem-back]')) { goBack(); return; }
     var openBtn = e.target.closest('[data-mem-open]');
     if (openBtn) {
@@ -3037,6 +3453,7 @@ function cardThumbUrl(a) {
       return;
     }
     if (e.target.closest('[data-mem-again]')) {
+      S.memory.shownId = 0;
       if (S.memory.mode === 'today') {
         var list = S.memory.list || [];
         if (list.length) {
@@ -3066,7 +3483,7 @@ function cardThumbUrl(a) {
       var dir = parseInt(step.getAttribute('data-mem-step'), 10);
       var l = S.memory.list || [];
       var ni = (S.memory.idx || 0) + dir;
-      if (ni >= 0 && ni < l.length) { S.memory.idx = ni; renderMemory(); haptic(6); }
+      if (ni >= 0 && ni < l.length) { S.memory.shownId = 0; S.memory.idx = ni; renderMemory(); haptic(6); }
       return;
     }
     var cleanBtn = e.target.closest('[data-mem-clean]');
@@ -3190,13 +3607,15 @@ function cardThumbUrl(a) {
       sheetVisible('monthSheet') ||
       sheetVisible('filterSheet') ||
       sheetVisible('infoSheet') ||
-      !$('confirm').classList.contains('hidden');
+      !$('confirm').classList.contains('hidden') ||
+      !$('updateDialog').classList.contains('hidden');
     var need = overlay || S.screen !== 'home';
     try { window.bridge.setBackIntercept(!!need); } catch (e) {}
   }
 
   window.handleBack = function () {
     if (window.bridge && window.bridge.closeVideoIfOpen && window.bridge.closeVideoIfOpen()) return;
+    if (!$('updateDialog').classList.contains('hidden')) { closeUpdateDialog(); return; }
     if (!$('confirm').classList.contains('hidden')) { closeConfirm(); return; }
     if (!$('preview').classList.contains('hidden')) { closePreview(); return; }
     if (sheetVisible('albumSheet')) { closeAlbumSheet(); return; }
@@ -3206,25 +3625,73 @@ function cardThumbUrl(a) {
     if (S.screen !== 'home') { goBack(); return; }
   };
 
-  function confirmBox(title, msg, okText, fn) {
+  function confirmBox(title, msg, okText, fn, kind, cancelFn, cancelText) {
     S.confirmFn = fn;
+    S.confirmKind = kind || '';
+    S.confirmCancelFn = cancelFn || null;
     $('confirmTitle').textContent = title;
     $('confirmMsg').textContent = msg;
     $('confirmOk').textContent = okText || '确定';
+    $('confirmCancel').textContent = cancelText || '取消';
     $('confirm').classList.remove('hidden');
     syncBack();
   }
   function closeConfirm() {
     $('confirm').classList.add('hidden');
+    $('confirmCancel').textContent = '取消';
+    var cfn = S.confirmCancelFn;
     S.confirmFn = null;
+    S.confirmKind = '';
+    S.confirmCancelFn = null;
     syncBack();
+    if (cfn) cfn();
   }
   function onConfirmOk() {
     var fn = S.confirmFn;
     $('confirm').classList.add('hidden');
+    $('confirmCancel').textContent = '取消';
     S.confirmFn = null;
+    S.confirmKind = '';
+    S.confirmCancelFn = null;
     syncBack();
     if (fn) fn();
+  }
+  function invalidatePurgeConfirm() {
+    if (S.confirmKind === 'purge' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
+      closeConfirm();
+      toast('页面或权限状态已变化，请重新确认');
+    }
+  }
+  function trashConfirmSnapshot() {
+    var t = trashInfo();
+    var items = t.items.slice().sort(function (x, y) { return x.id - y.id; });
+    var ids = [], parts = [];
+    for (var i = 0; i < items.length; i++) {
+      var a = items[i];
+      ids.push(a.id);
+      parts.push([a.id, String(a.t || ''), String(a.n || ''), String(a.p || ''), String(a.m || ''), Math.round(+(a.s || 0)), +(a.d || 0)]);
+    }
+    return {
+      ids: ids,
+      sig: JSON.stringify(parts),
+      perm: S.perm,
+      liveGen: S.liveScanGen,
+      hasCompanion: items.some(isCompanionVideo),
+      hasUncertain: items.some(liveInfoUncertain)
+    };
+  }
+  function trashConfirmStillValid(snap) {
+    if (!snap || snap.hasCompanion || snap.hasUncertain || S.busy) return false;
+    if (snap.liveGen !== S.liveScanGen) return false;
+    if (S.perm === 'none' || S.perm !== snap.perm) return false;
+    var cur = trashConfirmSnapshot();
+    return !cur.hasCompanion && !cur.hasUncertain && cur.perm === snap.perm && cur.liveGen === snap.liveGen && cur.ids.length === snap.ids.length && cur.sig === snap.sig;
+  }
+  function invalidateTrashConfirm() {
+    if (S.confirmKind === 'trash' && S.confirmFn && !$('confirm').classList.contains('hidden')) {
+      closeConfirm();
+      toast('页面或权限状态已变化，请重新确认');
+    }
   }
 
   // ---------- misc ui ----------
@@ -3246,6 +3713,7 @@ function cardThumbUrl(a) {
   // ---------- bridge callbacks ----------
 
   window.onPermission = function (perm) {
+    invalidatePurgeConfirm();
     S.perm = perm || 'none';
     if (S.perm === 'none') {
       showAuth();
@@ -3359,7 +3827,7 @@ function cardThumbUrl(a) {
     var a = topDeckAsset();
     if (!a) return;
     if (S.sliderDrag || S.sliderPreview != null) return;
-    if (action === 'archive') { haptic(8); openAlbumSheet(a); return; }
+    if (action === 'archive') { if (openAlbumSheet(a)) haptic(8); return; }
     if (S.busy || S.cardAnim || S.decisionLock) return;
     var el = $('card0');
     if (!el) return;
@@ -3501,7 +3969,7 @@ function cardThumbUrl(a) {
   var LS_LOC = 'albumclean_loc_cache_v2';
   var LS_HINT_N = 'albumclean_hint_count_v1';
   var V16_DEF = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline' };
-  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30 };
+  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30, liveCache: true, liveCacheExplicit: false };
   S.bp = null;
   S.simTask = 0;
   S.simWorker = null;
@@ -3509,7 +3977,21 @@ function cardThumbUrl(a) {
   S.hintCount = 0;
   S.locCache = {};
   S.liveCache = {};
+  S.liveHints = {};
+  S.liveCacheToken = 0;
+  S.liveCacheWaiting = false;
+  S.liveCachePolls = 0;
   S.liveErrFor = null;
+  S.liveFailed = {};
+  S.liveScanGen = 0;
+  S.liveScanDone = true;
+  S.liveScanSettled = true;
+  S.liveScanStart = 0;
+  S.liveScanSlow = false;
+  S.liveScanTotal = 0;
+  S.liveScanChecked = 0;
+  S.liveScanStats = { hits: 0, reads: 0, waitMs: 0 };
+  S.liveScanWaitStart = 0;
   S.locPending = {};
   S.locTried = {};
   S.locPermOk = null;
@@ -3538,10 +4020,19 @@ function cardThumbUrl(a) {
       };
       S.prefs.protectedDirs = Array.isArray(o.protectedDirs) ? o.protectedDirs.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 60) : [];
       S.prefs.recentDays = (o.recentDays === 0 || o.recentDays === 7 || o.recentDays === 14 || o.recentDays === 30 || o.recentDays === 90) ? o.recentDays : 30;
+      S.prefs.liveCacheExplicit = o.liveCacheExplicit === true;
+      S.prefs.liveCache = S.prefs.liveCacheExplicit ? (o.liveCache !== false) : true;
     } catch (e) {}
   }
   function savePrefs() {
     try { localStorage.setItem(LS_PREF, JSON.stringify(S.prefs)); return true; } catch (e) { return false; }
+  }
+  function syncLiveCachePref() {
+    try {
+      if (window.bridge && typeof window.bridge.setLiveCacheEnabled === 'function') {
+        window.bridge.setLiveCacheEnabled(!!S.prefs.liveCache);
+      }
+    } catch (e) {}
   }
   function loadBp() {
     try {
@@ -3645,15 +4136,41 @@ function cardThumbUrl(a) {
     try { localStorage.setItem(LS_STATE, JSON.stringify(S.state)); return true; } catch (e) { return false; }
   }
   function indexAssets() {
+    if (S.memory && S.memory.drag) cancelMemoryDrag();
+    if (S.memory) {
+      S.memory.viewId = (S.memory.viewId || 0) + 1;
+      S.memory.shownId = 0;
+    }
     S.byId = {};
     S.liveCache = {};
+    S.liveHints = {};
+    S.liveCacheToken = 0;
+    S.liveCacheWaiting = false;
+    S.liveCachePolls = 0;
+    S.liveFailed = {};
+    S.liveScanGen = (S.liveScanGen || 0) + 1;
+    S.liveScanDone = false;
+    S.liveScanSettled = false;
+    S.liveScanStart = 0;
+    S.liveScanSlow = false;
+    S.liveScanTotal = 0;
+    S.liveScanChecked = 0;
+    S.liveScanActive = false;
+    S.liveScanIds = {};
+    S.liveScanSeen = {};
+    S.liveScanStats = { hits: 0, reads: 0, waitMs: 0 };
+    S.liveScanWaitStart = 0;
+    if (S.liveSlowTimer) { clearTimeout(S.liveSlowTimer); S.liveSlowTimer = 0; }
+    if (S.liveScanTimer) { clearTimeout(S.liveScanTimer); S.liveScanTimer = 0; }
+    if (S.liveRefreshTimer) { clearTimeout(S.liveRefreshTimer); S.liveRefreshTimer = 0; }
     for (var i = 0; i < S.assets.length; i++) S.byId[S.assets[i].id] = S.assets[i];
+    if (!S.assets.length) { S.liveScanDone = true; S.liveScanSettled = true; }
   }
   function libAssets() {
     var out = [];
     for (var i = 0; i < S.assets.length; i++) {
       var a = S.assets[i];
-      if (S.state.gone[a.id]) continue;
+      if (S.state.gone[a.id] || isFoldedForDisplay(a)) continue;
       out.push(a);
     }
     return out;
@@ -4054,7 +4571,7 @@ function cardThumbUrl(a) {
     track.addEventListener('pointerup', pointUp);
     track.addEventListener('pointercancel', pointUp);
     track.addEventListener('lostpointercapture', function (e) {
-      if (S.sliderDrag && S.sliderDrag.pid === e.pointerId) sliderCancelDrag();
+      if (S.sliderDrag && S.sliderDrag.pid === e.pointerId && e.target === track) sliderCancelDrag();
     });
     track.addEventListener('keydown', function (e) {
       var n = sliderDeckLen();
@@ -4086,17 +4603,306 @@ function cardThumbUrl(a) {
     if (!v && a.loc) v = a.loc;
     return v ? String(v).replace(/[·•]/g, ' · ') : '';
   }
-  function isLiveAsset(a) {
-    if (!a || a.id == null || a.t === 'v') return false;
+  function liveInfoOf(a) {
+    // Cache-only read. List/first-screen builders must not synchronously call
+    // bridge.liveInfo for every photo; background scan resolves reciprocal pairs.
+    if (!a || a.id == null || a.t === 'v') return null;
     if (!S.liveCache) S.liveCache = {};
     var k = String(a.id);
-    if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) return !!S.liveCache[k];
-    var lv = false;
+    if (!Object.prototype.hasOwnProperty.call(S.liveCache, k)) return null;
+    return S.liveCache[k] || null;
+  }
+  function resolveLiveInfo(a, opts) {
+    if (!a || a.id == null || a.t === 'v') return null;
+    if (!S.liveCache) S.liveCache = {};
+    var k = String(a.id);
+    if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) return S.liveCache[k] || null;
+    if (!S.liveFailed) S.liveFailed = {};
+    if (S.liveFailed[k] && !(opts && opts.retry)) return null;
+    var info = null, answered = false, bridgeCalled = false;
     if (window.bridge && window.bridge.liveInfo) {
-      try { lv = !!window.bridge.liveInfo(a.id); } catch (e) { lv = false; }
+      bridgeCalled = true;
+      try {
+        var raw = window.bridge.liveInfo(a.id);
+        if (raw != null && raw !== '') {
+          answered = true;
+          if (typeof raw === 'string') {
+            try { info = JSON.parse(raw); } catch (e) { info = null; }
+          } else if (typeof raw === 'object') info = raw;
+        }
+      } catch (e) { answered = false; info = null; }
     }
-    S.liveCache[k] = lv;
-    return lv;
+    if (bridgeCalled && S.liveScanActive && S.liveScanIds && S.liveScanIds[k] && !S.liveScanSeen[k]) {
+      S.liveScanSeen[k] = 1;
+      if (S.liveScanStats) S.liveScanStats.reads++;
+      S.liveScanChecked = Math.min(S.liveScanTotal, S.liveScanChecked + 1);
+    }
+    if (!answered || !livePairedInfoValid(a, info)) {
+      if (!S.liveRaw) S.liveRaw = {};
+      S.liveRaw[k] = (info && info.live === true) ? info : null;
+      S.liveFailed[k] = true;
+      return null;
+    }
+    S.liveCache[k] = info;
+    if (!S.liveRaw) S.liveRaw = {};
+    S.liveRaw[k] = info;
+    delete S.liveFailed[k];
+    if (opts && opts.retry && S.liveScanSettled && info.source === 'paired') scheduleLiveScanRefresh(S.liveScanGen);
+    return info;
+  }
+  function livePairedInfoValid(a, info) {
+    if (!a || !info || info.live !== true) return false;
+    if (info.source === 'embedded') return Number(info.size) > 0;
+    if (info.source !== 'paired') return false;
+    if (String(info.companionId) !== String(a.liveVid)) return false;
+    var v = S.byId ? S.byId[a.liveVid] : null;
+    return !!(v && v.t === 'v' && String(v.liveOf) === String(a.id));
+  }
+  function isLiveAsset(a) {
+    if (!a || a.id == null || a.t === 'v') return false;
+    if (S.liveCacheWaiting) return false;
+    if (a.liveVid != null && S.liveHints && String(S.liveHints[String(a.id)]) === String(a.liveVid)) {
+      var hv = S.byId ? S.byId[a.liveVid] : null;
+      if (hv && hv.t === 'v' && String(hv.liveOf) === String(a.id)) return true;
+    }
+    if (resolveLiveInfo(a)) return true;
+    var k = String(a.id), raw = S.liveRaw && S.liveRaw[k];
+    return !!(raw && raw.live === true);
+  }
+  function livePlayable(a) {
+    return !!resolveLiveInfo(a);
+  }
+  // 只有主图与附片双向索引、内嵌/配对结论都一致时，才把独立短视频视为实况附片。
+  function liveCompanionOf(a) {
+    if (!a || a.t !== 'i' || a.liveVid == null) return null;
+    var info = liveInfoOf(a);
+    if (!info || info.source !== 'paired' || String(info.companionId) !== String(a.liveVid)) return null;
+    var v = S.byId ? S.byId[a.liveVid] : null;
+    if (!v || v.t !== 'v' || String(v.liveOf) !== String(a.id)) return null;
+    return v;
+  }
+  function livePairOwnerOf(a) {
+    if (!a) return null;
+    if (a.t === 'i') {
+      if (a.liveVid == null) return null;
+      var v2 = S.byId ? S.byId[a.liveVid] : null;
+      if (!v2 || v2.t !== 'v' || String(v2.liveOf) !== String(a.id)) return null;
+      return a;
+    }
+    if (a.t === 'v' && a.liveOf != null) {
+      var o = S.byId ? S.byId[a.liveOf] : null;
+      if (!o || o.t !== 'i' || String(o.liveVid) !== String(a.id)) return null;
+      return o;
+    }
+    return null;
+  }
+  function liveInfoUncertain(a) {
+    var owner = livePairOwnerOf(a);
+    if (!owner) return false;
+    if (!S.liveCache) S.liveCache = {};
+    return !Object.prototype.hasOwnProperty.call(S.liveCache, String(owner.id));
+  }
+  function guardUncertainLive(a, action) {
+    if (!a || (action !== 'trash' && action !== 'keep')) return true;
+    var owner = livePairOwnerOf(a);
+    if (owner && liveInfoUncertain(a)) {
+      resolveLiveInfo(owner, { retry: true });
+      if (liveInfoUncertain(a)) { toast('实况信息尚未确认，请稍后再试'); return false; }
+    }
+    if (a.t === 'v' && isCompanionVideo(a)) { toast('实况附片仅供预览'); return false; }
+    return true;
+  }
+  function isCompanionVideo(a) {
+    if (!a || a.t !== 'v' || a.liveOf == null) return false;
+    var owner = S.byId ? S.byId[a.liveOf] : null;
+    if (!owner || owner.t !== 'i' || String(owner.liveVid) !== String(a.id)) return false;
+    return !!liveCompanionOf(owner);
+  }
+  function isFoldedForDisplay(a) {
+    // 扫描未完成前保持展示稳定：未结算的附片先按普通项计数，只标记“实况核对中”，
+    // 扫描完成后由 applyLiveScanRefresh 统一折叠并重算一次，避免边扫边掉数字。
+    if (!S.liveScanSettled) return false;
+    if (isCompanionVideo(a)) return true;
+    if (!a || a.t !== 'v' || a.liveOf == null || !S.liveHints) return false;
+    var owner = S.byId ? S.byId[a.liveOf] : null;
+    if (!owner || owner.t !== 'i' || String(owner.liveVid) !== String(a.id)) return false;
+    return String(S.liveHints[String(owner.id)]) === String(a.id);
+  }
+  function liveScanCandidates() {
+    var out = [], seen = {};
+    for (var i = 0; i < S.assets.length; i++) {
+      var a = S.assets[i];
+      if (!a || a.t !== 'i' || a.liveVid == null) continue;
+      var v = S.byId ? S.byId[a.liveVid] : null;
+      if (!v || v.t !== 'v' || String(v.liveOf) !== String(a.id)) continue;
+      if (seen[a.id]) continue;
+      seen[a.id] = true;
+      out.push(a);
+    }
+    return out;
+  }
+  function liveRefreshBlocked() {
+    if (S.cardAnim || S.decisionLock || S.deckTouching || S.sliderDrag || S.sliderPreview != null || S.busy) return true;
+    if (S.memory && S.memory.drag) return true;
+    if (sheetVisible('albumSheet')) return true;
+    if ((S.story && S.story.open) || sheetVisible('storySheet')) return true;
+    if ((S.postcard && S.postcard.open) || sheetVisible('postcardSheet')) return true;
+    var pv = $('preview');
+    if (pv && !pv.classList.contains('hidden')) return true;
+    var fly = $('flyLayer');
+    if (fly && fly.querySelector && fly.querySelector('.flying')) return true;
+    return false;
+  }
+  function liveScanNoteText(base) {
+    if (S.liveScanSettled) return '';
+    if (S.liveScanDone) return '核对完成，操作结束后更新';
+    if (S.liveScanSlow && S.liveScanTotal > 0) {
+      return base + ' · 已核对 ' + Math.min(S.liveScanChecked, S.liveScanTotal) + '/' + S.liveScanTotal + ' 组';
+    }
+    return base;
+  }
+  function updateLiveNotes() {
+    try {
+      var notes = document.querySelectorAll('[data-live-note]');
+      for (var i = 0; i < notes.length; i++) {
+        var el = notes[i], base = el.getAttribute('data-live-note') || '';
+        var txt = liveScanNoteText(base);
+        if (txt) { el.textContent = txt; el.style.display = ''; }
+        else { el.style.display = 'none'; }
+      }
+    } catch (e) {}
+  }
+  function applyLiveScanRefresh() {
+    if (S.liveScanWaitStart) {
+      if (S.liveScanStats) S.liveScanStats.waitMs += Math.max(0, Date.now() - S.liveScanWaitStart);
+      S.liveScanWaitStart = 0;
+    }
+    if (S.deep && S.deep.ready && S.deep.status !== 'scanning') deepRebuildCats();
+    S.liveScanSettled = true;
+    recomputeDeck();
+    if (S.screen === 'deck') renderDeck();
+    else if (S.screen === 'similar') renderSimilar();
+    else if (S.screen === 'memory') renderMemory();
+    else if (S.screen === 'stats') renderStats();
+    else if (S.screen === 'trash') renderTrash();
+    else if (S.screen === 'deep' && S.deep && S.deep.status !== 'scanning') renderDeep();
+  }
+  function scheduleLiveScanRefresh(gen) {
+    if (S.liveRefreshTimer) return;
+    function tick() {
+      S.liveRefreshTimer = 0;
+      if (gen !== S.liveScanGen) return;
+      if (liveRefreshBlocked()) {
+        if (!S.liveScanWaitStart) S.liveScanWaitStart = Date.now();
+        S.liveRefreshTimer = setTimeout(tick, 250);
+        return;
+      }
+      applyLiveScanRefresh();
+    }
+    S.liveRefreshTimer = setTimeout(tick, 0);
+  }
+  function finishLiveScan(gen) {
+    if (gen !== S.liveScanGen) return;
+    if (S.liveSlowTimer) { clearTimeout(S.liveSlowTimer); S.liveSlowTimer = 0; }
+    S.liveScanDone = true;
+    S.liveScanActive = false;
+    S.liveCacheWaiting = false;
+    S.liveScanIds = {};
+    S.liveScanChecked = S.liveScanTotal;
+    updateLiveNotes();
+    var tok = S.liveCacheToken;
+    S.liveCacheToken = 0;
+    if (tok && window.bridge && typeof window.bridge.liveCacheFinish === 'function') {
+      try { window.bridge.liveCacheFinish(tok); } catch (e) {}
+    }
+    scheduleLiveScanRefresh(gen);
+  }
+  function startLiveScan() {
+    var gen = S.liveScanGen;
+    if (S.liveScanTimer) { clearTimeout(S.liveScanTimer); S.liveScanTimer = 0; }
+    var st = null;
+    try {
+      if (S.prefs.liveCache && window.bridge && typeof window.bridge.liveCacheHits === 'function') {
+        var hraw = window.bridge.liveCacheHits();
+        st = (hraw && typeof hraw === 'object') ? hraw : JSON.parse(hraw);
+        if (st && st.enabled === false) st = null;
+      }
+    } catch (e) { st = null; }
+    if (st && st.ready === false) {
+      S.liveCachePolls = (S.liveCachePolls || 0) + 1;
+      if (S.liveCachePolls > 100) {
+        st = null;
+      } else {
+      S.liveCacheWaiting = true;
+      S.liveScanTimer = setTimeout(function () {
+        S.liveScanTimer = 0;
+        if (gen === S.liveScanGen) startLiveScan();
+      }, 30);
+      return;
+      }
+    }
+    S.liveCachePolls = 0;
+    S.liveCacheWaiting = false;
+    S.liveHints = {};
+    S.liveCacheToken = (st && st.token != null) ? st.token : 0;
+    if (st && st.hits && st.hits.length) {
+      var cleanHints = {};
+      for (var hi = 0; hi < st.hits.length; hi++) {
+        var hp = st.hits[hi];
+        if (!hp || hp.length < 2) continue;
+        var hpPhoto = S.byId ? S.byId[hp[0]] : null;
+        var hpVideo = S.byId ? S.byId[Number(hp[1])] : null;
+        if (!hpPhoto || hpPhoto.t !== 'i' || hpPhoto.liveVid == null
+            || String(hpPhoto.liveVid) !== String(hp[1]) || !hpVideo || hpVideo.t !== 'v'
+            || String(hpVideo.liveOf) !== String(hpPhoto.id)) continue;
+        cleanHints[String(hpPhoto.id)] = Number(hp[1]);
+      }
+      S.liveHints = cleanHints;
+    }
+    var allCands = liveScanCandidates();
+    var list = allCands.filter(function (a) { return S.liveHints[String(a.id)] == null; });
+    S.liveScanStart = Date.now();
+    S.liveScanSlow = false;
+    S.liveScanTotal = allCands.length;
+    var hintCount = S.liveScanTotal - list.length;
+    S.liveScanChecked = hintCount;
+    S.liveScanIds = {};
+    S.liveScanSeen = {};
+    for (var ci = 0; ci < allCands.length; ci++) S.liveScanIds[String(allCands[ci].id)] = 1;
+    S.liveScanActive = true;
+    S.liveScanStats = {
+      hits: hintCount,
+      reads: 0,
+      waitMs: 0
+    };
+    S.liveScanWaitStart = 0;
+    if (S.liveSlowTimer) clearTimeout(S.liveSlowTimer);
+    S.liveSlowTimer = setTimeout(function () {
+      S.liveSlowTimer = 0;
+      if (gen !== S.liveScanGen || S.liveScanDone) return;
+      S.liveScanSlow = true;
+      updateLiveNotes();
+    }, 1000);
+    if (!list.length) { finishLiveScan(gen); return; }
+    var idx = 0, batchSize = 2;
+    function step() {
+      S.liveScanTimer = 0;
+      if (gen !== S.liveScanGen) return;
+      var end = Math.min(list.length, idx + batchSize);
+      for (; idx < end; idx++) {
+        if (gen !== S.liveScanGen) return;
+        var a = list[idx];
+        if (!a || !S.byId[a.id]) continue;
+        var k = String(a.id);
+        if (!S.liveCache) S.liveCache = {};
+        if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) continue;
+        resolveLiveInfo(a, { retry: true });
+      }
+      if (S.liveScanSlow) updateLiveNotes();
+      if (idx < list.length) S.liveScanTimer = setTimeout(step, 0);
+      else finishLiveScan(gen);
+    }
+    S.liveScanTimer = setTimeout(step, 0);
   }
   function cardMetaLine(a) {
     var loc = locCached(a);
@@ -4188,13 +4994,32 @@ function cardThumbUrl(a) {
     if (top) requestLocation(top);
     if (S.infoTarget) requestLocation(S.infoTarget, true);
     if (S.previewAsset) requestLocation(S.previewAsset, true);
+    requestCurrentMemoryLocation(true);
     refreshLocUIAll();
   };
+  function currentMemoryAsset() {
+    if (S.screen !== 'memory') return null;
+    var box = $('memoryContent');
+    var photo = box ? box.querySelector('.mem-paper .mem-photo[data-mem-open]') : null;
+    if (!photo) return null;
+    var id = photo.getAttribute('data-mem-open');
+    if (S.byId && S.byId[id]) return S.byId[id];
+    var l = (S.memory && S.memory.list) || [];
+    for (var i = 0; i < l.length; i++) if (l[i] && String(l[i].id) === String(id)) return l[i];
+    return null;
+  }
+  function requestCurrentMemoryLocation(force) {
+    if (!S.prefs || S.prefs.showInfo === false) return;
+    var a = currentMemoryAsset();
+    if (a) requestLocation(a, !!force);
+  }
   function refreshLocUIAll() {
     var top = topDeckAsset();
     if (top) refreshLocUI(top.id);
     if (S.infoTarget) refreshLocUI(S.infoTarget.id);
     if (S.previewAsset) refreshLocUI(S.previewAsset.id);
+    var mem = currentMemoryAsset();
+    if (mem) refreshLocUI(mem.id);
   }
   function maybeAskLocPerm() {
     if (!S.prefs || !S.prefs.locNet || S.perm === 'none') return;
@@ -4209,6 +5034,7 @@ function cardThumbUrl(a) {
         S.locPending = {};
         var t = topDeckAsset();
         if (t) requestLocation(t);
+        requestCurrentMemoryLocation(true);
         refreshLocUIAll();
       });
     }
@@ -4253,6 +5079,15 @@ function cardThumbUrl(a) {
     if (S.infoTarget && String(S.infoTarget.id) === key && sheetVisible('infoSheet')) renderInfoSheet(S.infoTarget);
     if (S.previewAsset && String(S.previewAsset.id) === key && $('preview') && !$('preview').classList.contains('hidden')) {
       if ($('pvMeta')) $('pvMeta').textContent = summaryMeta(S.previewAsset);
+    }
+    if (S.screen === 'memory' && S.prefs.showInfo !== false) {
+      var mBox = $('memoryContent');
+      var mPhoto = mBox ? mBox.querySelector('.mem-paper .mem-photo[data-mem-open]') : null;
+      var mMeta = mBox ? mBox.querySelector('.mem-paper [data-mem-meta]') : null;
+      if (mPhoto && mMeta && String(mPhoto.getAttribute('data-mem-open')) === key) {
+        var mAsset = (S.byId && S.byId[id]) ? S.byId[id] : (S.memory && S.memory.list ? S.memory.list.filter(function (x) { return x && String(x.id) === key; })[0] : null);
+        if (mAsset) mMeta.textContent = cardMetaLine(mAsset);
+      }
     }
   }
   function updateHintTip() {
@@ -4396,6 +5231,7 @@ function cardThumbUrl(a) {
     if (action !== 'trash' && action !== 'keep') return false;
     var cur = validAccessible(a);
     if (!cur) return false;
+    if (!guardUncertainLive(cur, action)) return false;
     var id = cur.id;
     var prev = { keep: S.state.keep[id], trash: S.state.trash[id], filed: S.state.filed[id], gone: S.state.gone[id] };
     if (action === 'trash') { delete S.state.keep[id]; S.state.trash[id] = Date.now(); }
@@ -4406,6 +5242,7 @@ function cardThumbUrl(a) {
       return false;
     }
     S.history.push({ id: id, action: action, scope: normalizeFilter(S.filter), random: !!S.randomMode, ts: Date.now() });
+    invalidateTrashConfirm();
     markHintSuccess();
     return true;
   }
@@ -4415,6 +5252,7 @@ function cardThumbUrl(a) {
     if (topDeckAsset() !== a) return false;
     var cur = validAccessible(a);
     if (!cur) return false;
+    if (!guardUncertainLive(cur, action)) return false;
     S.decisionLock = true;
     setTimeout(function () { S.decisionLock = false; }, 320);
     if (!applyDecision(cur, action)) {
@@ -4460,6 +5298,7 @@ function cardThumbUrl(a) {
         return;
       }
       S.history.pop();
+      invalidateTrashConfirm();
       var f = h.scope ? normalizeFilter(h.scope) : normalizeFilter(S.filter);
       S.filter = f;
       S.randomMode = !!h.random;
@@ -4489,15 +5328,18 @@ function cardThumbUrl(a) {
     toast('没有可撤销的操作');
   }
   function finalizeMemorySwipe(el, a, action, x, y, vx, vy) {
-    if (S.busy) return;
+    if (S.busy) return false;
+    if (S.screen !== 'memory') return false;
     var cur = validAccessible(a);
-    if (!cur) { toast('内容已不可访问'); S.memory.list = []; renderMemory(); return; }
-    if (!applyDecision(cur, action)) { toast('保存失败，请重试'); return; }
+    if (!cur) { toast('内容已不可访问'); S.memory.list = []; renderMemory(); return false; }
+    if (!guardUncertainLive(cur, action)) return false;
+    if (!applyDecision(cur, action)) { toast('保存失败，请重试'); return false; }
     haptic(action === 'trash' ? 14 : 10);
     S.memSuppressClick = performance.now() + 600;
     flyMemoryOut(el, action, vx, vy);
     recomputeDeck();
     memoryAfterDecision(cur);
+    return true;
   }
 
   // ---- preview ----
@@ -4552,6 +5394,7 @@ function cardThumbUrl(a) {
     }
     if (S.screen === 'deck' || deckSynced) renderDeck();
     if (S.screen === 'similar' && typeof renderSimilar === 'function') renderSimilar();
+    if (S.liveScanDone && !S.liveScanSettled) scheduleLiveScanRefresh(S.liveScanGen);
   }
   // 预览里左右切换或处理后，把整理卡牌的当前位置同步到正在看的这一项
   function syncDeckPosToPreview() {
@@ -4628,7 +5471,7 @@ function cardThumbUrl(a) {
   function playLiveOnce(fromUser) {
     var v = $('pvVideo');
     var a = S.previewAsset;
-    if (!v || !a || !isLiveAsset(a)) return;
+    if (!v || !a || !livePlayable(a)) return;
     var idStr = String(a.id);
     if (v.getAttribute('data-live-id') !== idStr) {
       try { v.pause(); } catch (e) {}
@@ -4656,7 +5499,7 @@ function cardThumbUrl(a) {
     $('pvMeta').textContent = summaryMeta(a);
     if ($('pvCount')) $('pvCount').textContent = n > 1 ? ((i + 1) + ' / ' + n) : '';
     var isV = a.t === 'v';
-    var live = !isV && isLiveAsset(a);
+    var live = !isV && livePlayable(a);
     S.liveErrFor = null;
     if ($('pvPlay')) $('pvPlay').classList.toggle('hidden', !isV);
     if ($('pvLive')) $('pvLive').classList.toggle('hidden', !live);
@@ -4668,13 +5511,17 @@ function cardThumbUrl(a) {
       $('pvTip').classList.toggle('hidden', !tip);
     }
     var btns;
-    if (S.state.trash[a.id]) {
+    if (isCompanionVideo(a)) {
+      // 附片预览只读。主图操作不会自动追加附片。
+      btns = '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
+    } else if (S.state.trash[a.id]) {
       btns = '<button class="btn" data-pv="restore">' + icon('restore') + '<span>恢复</span></button>' +
         '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     } else {
       btns = '<button class="btn keep" data-pv="keep">' + icon('heart') + '<span>保留</span></button>' +
         '<button class="btn danger" data-pv="trash">' + icon('trash') + '<span>待删</span></button>' +
         '<button class="btn" data-pv="album">' + icon('folder') + '<span>归档</span></button>' +
+        (storyEligible(a) ? '<button class="btn" data-pv="story">' + icon('book') + '<span>故事</span></button>' : '') +
         '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     }
     $('pvActions').innerHTML = btns;
@@ -4703,12 +5550,23 @@ function cardThumbUrl(a) {
     var cur = validAccessible(a);
     if (!cur) { toast('这项内容已不可访问'); closePreview(); return; }
     a = cur;
+    if (isCompanionVideo(a) && act !== 'open') {
+      toast('实况附片仅供预览');
+      return;
+    }
+    if (act === 'story') {
+      if (!storyEligible(a)) { toast('仅普通照片可以写故事'); return; }
+      openStoryEditor(a);
+      return;
+    }
     if (act === 'open') {
       try { window.bridge.openAsset(a.id); } catch (err) { toast('无法打开'); }
       return;
     }
     if (act === 'album') {
       if (S.state.trash[a.id]) { toast('先恢复到待整理再归档'); return; }
+      var why = albumTargetBlockReason(a);
+      if (why) { toast(why); return; }
       closePreview();
       openAlbumSheet(a);
       return;
@@ -4908,7 +5766,7 @@ function cardThumbUrl(a) {
     var pending = S.pending || [];
     var st = stats();
     var totalAll = st.total;
-    var processed = Math.max(0, totalAll - pending.length);
+    var processed = st.keep + st.filed + st.trash;
     var pct = totalAll ? Math.round(processed * 100 / totalAll) : 0;
     if (pending.length > 0 && pct >= 100) pct = 99;
     var nPhoto = 0, nVideo = 0, nShot = 0, nLarge = 0;
@@ -4948,6 +5806,7 @@ function cardThumbUrl(a) {
         '<div class="hero-stats" role="button" tabindex="0" data-open-stats="home" aria-label="待整理 ' + fmtNum(pending.length) + ' 项，查看整理统计">' +
           '<div class="hero-top"><span class="hero-label">待整理</span>' +
             (S.perm === 'partial' ? '<small class="hero-note">仅统计已授权内容</small>' : '') +
+            (liveScanNoteText('实况核对中') ? '<small class="hero-note" data-live-note="实况核对中">' + liveScanNoteText('实况核对中') + '</small>' : '') +
             '<div class="hero-number"><b class="hero-count">' + fmtNum(pending.length) + '</b><span class="hero-unit">项</span></div></div>' +
           '<div class="hero-bar"><i style="width:' + pct + '%"></i></div>' +
           '<div class="hero-foot"><span>已处理 ' + fmtNum(processed) + '</span><span>' + pct + '%</span></div>' +
@@ -5134,7 +5993,7 @@ function cardThumbUrl(a) {
     haptic(6);
     if (t === 'home') { if (S.screen === 'home') renderHome(); else showScreen('home', { noPush: true }); }
     else if (t === 'albums') { if (S.screen === 'albums') renderAlbumsPage(); else showScreen('albums', { noPush: true }); }
-    else { if (S.screen === 'trash') renderTrash(); else showScreen('trash', { noPush: true }); }
+    else { if (S.screen === 'trash') { retryFailedTrashLive(); renderTrash(); } else showScreen('trash', { noPush: true }); }
   }
   // ---- month list ----
   function renderMonthList() {
@@ -5351,6 +6210,7 @@ function cardThumbUrl(a) {
       var bid = key.slice(2);
       for (var i = 0; i < S.assets.length; i++) {
         var a = S.assets[i];
+        if (isCompanionVideo(a)) continue;
         if (a.bid && String(a.bid) === bid) {
           var pp = String(a.p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
           if (pp) return pp + '/';
@@ -5371,6 +6231,7 @@ function cardThumbUrl(a) {
     var i, a;
     for (i = 0; i < S.assets.length; i++) {
       a = S.assets[i];
+      if (isCompanionVideo(a)) continue;
       var key = albumKeyOf(a);
       var name = (a.b || '').trim() || '未分类';
       var path = String(a.p || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -5452,8 +6313,9 @@ function cardThumbUrl(a) {
     if (!b || b.disabled) return;
     var key = b.getAttribute('data-album');
     var a = S.albumTarget;
+    var gen = S.albumTargetGen;
     closeAlbumSheet();
-    fileAsset(a, key);
+    fileAsset(a, key, gen);
   }
   function onAlbumNew() {
     var raw = ($('albumNewInput').value || '').trim();
@@ -5461,24 +6323,31 @@ function cardThumbUrl(a) {
     var name = sanitizeAlbumName(raw);
     if (!name) { toast('相册名无效'); return; }
     var a = S.albumTarget;
+    var gen = S.albumTargetGen;
     closeAlbumSheet();
-    fileAsset(a, name);
+    fileAsset(a, name, gen);
   }
-  function fileAsset(a, album) {
-    if (!a) { toast('先选一张照片'); return; }
-    if (S.busy) return;
+  function fileAsset(a, album, gen) {
+    if (!a) { toast('先选一张照片'); return false; }
+    if (S.busy) return false;
+    if (gen !== S.liveScanGen) { toast('相册或媒体状态已变化，请重新选择'); return false; }
+    if (S.byId[a.id] !== a) { toast('页面内容已更新，请重新打开归档'); return false; }
+    var why = albumTargetBlockReason(a);
+    if (why) { toast(why); return false; }
     if (!validAccessible(a)) { toast('这张内容已不可访问'); return; }
     var target;
     if (album && /^(p:|d:|n:)/.test(String(album))) target = albumPathFor(album);
     else target = sanitizeAlbumName(album);
-    if (!target) { toast('相册名无效'); return; }
+    if (!target) { toast('相册名无效'); return false; }
     S.busy = true;
     busyShow('等待系统授权…');
     try {
       window.bridge.moveToAlbum(JSON.stringify([a.id]), target);
     } catch (e) {
       S.busy = false; busyHide(); toast('调用失败');
+      return false;
     }
+    return true;
   }
 
   // ---------- similar content (P1-04, P1-06, P2-10) ----------
@@ -5686,7 +6555,7 @@ function cardThumbUrl(a) {
       for (var j = 0; j < gs[i].length; j++) {
         var id = gs[i][j];
         var a = S.byId[id];
-        if (a && !isProcessed(a) && validAccessible(a)) members.push(id);
+        if (a && !isProcessed(a) && validAccessible(a) && !isCompanionVideo(a)) members.push(id);
       }
       if (members.length >= 2) out.push(members);
     }
@@ -5735,7 +6604,7 @@ function cardThumbUrl(a) {
       var e = entries[i];
       if (!e) continue;
       var a = S.byId[e[0]];
-      if (!a || isProcessed(a) || !validAccessible(a)) continue;
+      if (!a || isProcessed(a) || !validAccessible(a) || isCompanionVideo(a)) continue;
       var hex = String(e[1] || '0000000000000000');
       while (hex.length < 16) hex = '0' + hex;
       var it = {
@@ -6103,6 +6972,12 @@ function cardThumbUrl(a) {
   function applySimilarGroup(gid) {
     var members = similarGroupMembers(gid);
     if (!members || !members.length) { renderSimilar(); return; }
+    for (var mi = 0; mi < members.length; mi++) {
+      var ma = S.byId[members[mi]];
+      if (!ma) continue;
+      if (isCompanionVideo(ma)) { toast('实况附片仅供预览'); return; }
+      if (liveInfoUncertain(ma)) { toast('实况信息尚未确认，请稍后再试'); return; }
+    }
     var picked = S.similar.picked[gid] || {};
     var keptIds = [];
     for (var i = 0; i < members.length; i++) if (picked[members[i]] && S.byId[members[i]]) keptIds.push(members[i]);
@@ -6259,11 +7134,19 @@ function cardThumbUrl(a) {
       $('trashNote').classList.add('hidden');
       return;
     }
-    var vmap = trashVerifyMap(), html = '';
+    var vmap = trashVerifyMap(), html = '', companions = 0, uncertain = 0;
+    var waiting = !S.liveScanSettled && !S.liveScanDone;
     for (var i = 0; i < t.items.length; i++) {
       var a = t.items[i];
       var g = vmap[String(a.id)];
       var flag = g ? (g.state === 'exists' ? '仍在原处' : g.state === 'partial' ? '部分待核实' : '待核实') : '';
+      if (isCompanionVideo(a)) {
+        companions++;
+        flag = '实况附片' + (flag ? ' · ' + flag : '');
+      } else if (liveInfoUncertain(a)) {
+        uncertain++;
+        flag = (waiting ? '实况确认中' : '实况信息未能确认') + (flag ? ' · ' + flag : '');
+      }
       html += '<div class="tile" data-id="' + a.id + '">' +
         (flag ? '<span class="tile-flag">' + esc(flag) + '</span>' : '') +
         '<img draggable="false" src="' + tileThumbUrl(a) + '" alt="">' +
@@ -6272,9 +7155,26 @@ function cardThumbUrl(a) {
     }
     $('trashGrid').innerHTML = html;
     $('trashEmptyBtn').classList.remove('hidden');
+    if (companions || uncertain) {
+      if (companions) {
+        $('trashEmptyBtn').textContent = '请先恢复实况附片 · ' + fmtNum(companions) + ' 项';
+        $('trashNote').textContent = '移除附片可能让实况照片失去动态画面。请先点标有「实况附片」的缩略图上的「恢复」，再核对其余项目。' +
+          (uncertain ? ' 另有项目正在确认实况信息，完成后会自动刷新。' : '');
+      } else {
+        if (waiting) {
+          $('trashEmptyBtn').textContent = '请等待实况信息确认 · ' + fmtNum(uncertain) + ' 项';
+          $('trashNote').textContent = '正在确认实况信息，请稍候；确认完成后页面会自动刷新，再核对并清空待删箱。';
+        } else {
+          $('trashEmptyBtn').textContent = '实况信息未能确认 · ' + fmtNum(uncertain) + ' 项';
+          $('trashNote').textContent = '实况信息读取失败或格式不符，暂时不能清空待删箱；请稍后重新进入本页重试。';
+        }
+      }
+      $('trashNote').classList.remove('hidden');
+      return;
+    }
     $('trashEmptyBtn').textContent = '清空待删箱 · ' + fmtNum(t.n) + ' 项 · ' + fmtSize(t.size);
-    $('trashNote').classList.remove('hidden');
-    $('trashNote').textContent = '清空只向系统请求移入回收站；回收站中的项目仍占用存储，具体清除期限以系统回收站显示为准。';
+    $('trashNote').classList.add('hidden');
+    $('trashNote').textContent = '';
   }
   function restoreTrash(id) {
     if (!S.state.trash[id]) return;
@@ -6290,29 +7190,44 @@ function cardThumbUrl(a) {
       toast('保存失败，请重试');
       return;
     }
+    invalidateTrashConfirm();
     recomputeDeck();
     renderDeck();
     if (S.screen === 'trash') renderTrash();
     if (S.screen === 'settings') renderSettings();
     if (S.screen === 'stats') renderStats();
-    toast('已恢复到待整理');
+    toast(isCompanionVideo(S.byId[id]) ? '实况附片已移出待删箱' : '已恢复到待整理');
   }
   function emptyTrash() {
     if (S.busy) return;
     var t = trashInfo();
     if (!t.n) return;
-    var ids = [];
-    for (var i = 0; i < t.items.length; i++) ids.push(t.items[i].id);
+    var snap = trashConfirmSnapshot();
+    // 旧版待删记录可能在重新索引后成为实况附片。保留原记录，阻止整批提交。
+    if (snap.hasUncertain) {
+      renderTrash();
+      toast('实况信息尚未确认，请稍后再试');
+      return;
+    }
+    if (snap.hasCompanion) {
+      renderTrash();
+      toast('请先恢复标有「实况附片」的项目');
+      return;
+    }
     confirmBox('移入系统回收站？', '会请求系统把待删箱中的 ' + t.n + ' 项内容移入系统回收站。移入后仍占用存储，直到系统清除或恢复；具体以系统回收站显示为准。', '继续', function () {
       if (S.busy) return;
+      if (!trashConfirmStillValid(snap)) {
+        toast('待删箱或权限状态已变化，请重新确认');
+        return;
+      }
       S.busy = true;
       busyShow('等待系统确认…');
       try {
-        window.bridge.trashAssets(JSON.stringify(ids));
+        window.bridge.trashAssets(JSON.stringify(snap.ids));
       } catch (e) {
         S.busy = false; busyHide(); toast('调用失败');
       }
-    });
+    }, 'trash');
   }
 
 
@@ -6343,6 +7258,7 @@ function cardThumbUrl(a) {
     sheetCtl.order = createSheet('orderSheet');
     sheetCtl.loc = createSheet('locSheet');
     sheetCtl.text = createSheet('textSheet');
+    sheetCtl.postcard = createSheet('postcardSheet', postcardFinishAfterSheetClosed);
   }
   function updateThemeUI() {
     var rows = document.querySelectorAll('#themeOptions [data-theme-set]');
@@ -6369,6 +7285,7 @@ function cardThumbUrl(a) {
     for (var i = 0; i < ml.length; i++) ml[i].textContent = themeLabelOf(S.theme);
     if (S.screen === 'settings') renderSettings();
     if (S.screen === 'about') renderAbout();
+    if (S.screen === 'contact') renderContact();
   }
   function updateOrderSheetUI() {
     var cont = $('orderContinue');
@@ -6537,6 +7454,7 @@ function cardThumbUrl(a) {
       switchRow('滑动振动反馈', 'vibrate', '', !!S.prefs.vibrate) +
       switchRow('整理时保持屏幕常亮', 'keepAwake', '仅在前台整理卡片时', !!S.prefs.keepAwake) +
       switchRow('显示照片详细信息', 'showInfo', '关闭后隐藏随卡信息栏', !!S.prefs.showInfo) +
+      switchRow('实况增量识别', 'liveCache', '默认开启，记住已确认的实况配对，加快下次核对；仅用于展示折叠', !!S.prefs.liveCache) +
       '<button class="set-row set-row-btn" type="button" data-open-text="gesture">' +
         '<span class="set-ico">' + icon('photos') + '</span>' +
         '<span class="set-main"><b>手势操作说明</b></span>' + icon('chevron', 'row-chevron') +
@@ -6562,6 +7480,11 @@ function cardThumbUrl(a) {
         '<span class="set-ico">' + icon('open') + '</span>' +
         '<span class="set-main"><b>关于本应用</b></span>' +
         '<span class="set-value">v' + esc(getAppVersion()) + '</span>' + icon('chevron', 'row-chevron') +
+      '</button>' +
+      '<button class="set-row set-row-btn" type="button" data-check-update="1">' +
+        '<span class="set-ico">' + icon('restore') + '</span>' +
+        '<span class="set-main"><b>检查更新</b><small data-update-msg="1">' + esc(updateHintText()) + '</small></span>' +
+        '<span class="set-value" data-update-status="1">' + esc(updateStatusText()) + '</span>' + icon('chevron', 'row-chevron') +
       '</button></div></div>';
     html += '<div class="set-group"><div class="set-group-title">数据管理</div><div class="set-card">' +
       '<button class="set-row set-row-btn danger-row" type="button" id="stReset">' +
@@ -6571,8 +7494,9 @@ function cardThumbUrl(a) {
     $('settingsContent').innerHTML = html;
   }
   function togglePref(key) {
-    if (key !== 'vibrate' && key !== 'keepAwake' && key !== 'showInfo') return;
+    if (key !== 'vibrate' && key !== 'keepAwake' && key !== 'showInfo' && key !== 'liveCache') return;
     S.prefs[key] = !S.prefs[key];
+    if (key === 'liveCache') S.prefs.liveCacheExplicit = true;
     savePrefs();
     haptic(8);
     var btns = document.querySelectorAll('[data-pref-toggle="' + key + '"]');
@@ -6582,6 +7506,12 @@ function cardThumbUrl(a) {
     }
     if (key === 'keepAwake') applyKeepAwake();
     if (key === 'showInfo' && (S.screen === 'deck' || S.screen === 'memory')) renderDeck();
+    if (key === 'liveCache') {
+      syncLiveCachePref();
+      S.liveHints = {};
+      S.liveCacheToken = 0;
+      ensureLoaded({ force: true });
+    }
   }
   function onSettingsClick(e) {
     var t;
@@ -6596,6 +7526,8 @@ function cardThumbUrl(a) {
     t = e.target.closest('[data-open-stats]');
     if (t) { openStatsPage(t.getAttribute('data-open-stats') || 'settings'); return; }
     if (e.target.closest('[data-open-about]')) { openAboutPage(); return; }
+    if (e.target.closest('[data-open-contact]')) { openContactPage(); return; }
+    if (e.target.closest('[data-check-update]')) { onUpdateCheckClick(); return; }
     if (e.target.closest('#stPerm')) {
       if (S.perm === 'full') openSystemSettings(); else requestPerm();
       return;
@@ -6608,7 +7540,17 @@ function cardThumbUrl(a) {
       '会清除本地整理记录，不会删除相册中的文件，也不会恢复已删除的文件。主题、偏好设置和权限保持不变。',
       '重置',
       function () {
-        S.state = { keep: {}, trash: {}, filed: {}, gone: {}, goneAway: {}, cleaned: {} };
+        var oldState = S.state;
+        var keptProtect = {};
+        if (oldState && oldState.protect && typeof oldState.protect === 'object') {
+          for (var pk in oldState.protect) if (Object.prototype.hasOwnProperty.call(oldState.protect, pk)) keptProtect[pk] = oldState.protect[pk];
+        }
+        S.state = { keep: {}, trash: {}, filed: {}, gone: {}, goneAway: {}, cleaned: {}, protect: keptProtect, lastTrash: null };
+        if (!saveState()) {
+          S.state = oldState;
+          toast('保存失败，请重试');
+          return;
+        }
         S.history = [];
         S.filter = { type: 'all', month: null, year: null, album: null };
         S.round = null;
@@ -6617,7 +7559,7 @@ function cardThumbUrl(a) {
         S.deckPos = 0;
         S.bp = null;
         persistBp();
-        if (!saveState()) { toast('保存失败，请重试'); return; }
+        invalidateTrashConfirm();
         recomputeDeck();
         renderDeck();
         renderHome();
@@ -6667,6 +7609,7 @@ function cardThumbUrl(a) {
     var partial = S.perm === 'partial';
     var html = '';
     if (partial) html += '<div class="stats-partial">' + icon('photos') + '<span>仅统计已授权内容</span></div>';
+    if (liveScanNoteText('实况核对中，统计将在核对完成后校准')) html += '<div class="stats-partial">' + icon('clock') + '<span data-live-note="实况核对中，统计将在核对完成后校准">' + liveScanNoteText('实况核对中，统计将在核对完成后校准') + '</span></div>';
     html += '<div class="sx-head">相册概览</div><div class="sx-card">';
     if (!st.total) {
       html += '<div class="stats-empty">还没有可统计的相册内容</div>';
@@ -6738,18 +7681,104 @@ function cardThumbUrl(a) {
     box.innerHTML = '<div class="about-hero">' +
       '<img class="about-icon" src="app-icon.png" alt="遇影图标">' +
       '<h2>遇影</h2><p class="about-ver">版本 v' + esc(getAppVersion()) + '</p>' +
-      '<div class="about-art" aria-hidden="true"><img class="postcard-day" src="postcard_day.svg" alt=""><img class="postcard-night" src="postcard_night.svg" alt=""></div>' +
+      '<div class="about-actions" role="group" aria-label="联系与更新">' +
+        '<button class="about-action" type="button" data-about-action="contact" aria-label="反馈建议" title="反馈建议">' + icon('mail') + '</button>' +
+        '<button class="about-action" type="button" data-about-action="github" aria-label="GitHub 项目主页" title="GitHub 项目主页">' + icon('github') + '</button>' +
+        '<button class="about-action" type="button" data-about-action="update" aria-label="检查更新" title="检查更新">' + icon('cloud-down') + '</button>' +
+      '</div>' +
       '<p class="about-quote">每一张照片，都曾是值得按下快门的瞬间。</p>' +
       '</div>' +
       '<div class="set-card about-links">' +
       '<button class="set-row set-row-btn" type="button" data-about-open="guide"><span class="set-ico">' + icon('book') + '</span><span class="set-main"><b>使用说明</b></span>' + icon('chevron', 'row-chevron') + '</button>' +
       '<button class="set-row set-row-btn" type="button" data-about-open="privacy"><span class="set-ico">' + icon('shield') + '</span><span class="set-main"><b>隐私与数据</b></span>' + icon('chevron', 'row-chevron') + '</button>' +
       '<button class="set-row set-row-btn" type="button" data-about-open="license"><span class="set-ico">' + icon('code') + '</span><span class="set-main"><b>开源许可</b></span>' + icon('chevron', 'row-chevron') + '</button>' +
+      '<button class="set-row set-row-btn" type="button" data-open-contact="1"><span class="set-ico">' + icon('mail') + '</span><span class="set-main"><b>联系作者</b><small>反馈建议 · 鼓励一下作者</small></span>' + icon('chevron', 'row-chevron') + '</button>' +
       '</div>';
   }
   function onAboutClick(e) {
+    var a = e.target.closest('[data-about-action]');
+    if (a) {
+      var act = a.getAttribute('data-about-action');
+      if (act === 'contact') { openContactPage('about'); return; }
+      if (act === 'github') { openProjectPage(); return; }
+      if (act === 'update') { onUpdateCheckClick(); return; }
+    }
     var b = e.target.closest('[data-about-open]');
     if (b) openTextSheet(b.getAttribute('data-about-open'));
+    var c = e.target.closest('[data-open-contact]');
+    if (c) openContactPage('about');
+  }
+
+  // ---------- contact author page ----------
+
+  var PROJECT_URL = 'https://github.com/woodennelly-pixel/album-cleaner';
+  function openProjectPage() {
+    haptic(6);
+    if (window.bridge && typeof window.bridge.openExternalUrl === 'function') {
+      try { window.bridge.openExternalUrl(PROJECT_URL); return; } catch (e) {}
+    }
+    toast('无法打开链接，请稍后重试');
+  }
+
+  var CONTACT_EMAIL = 'woodennelly@gmail.com';
+  function openContactPage(from) {
+    S.contactFrom = from === 'about' ? 'about' : 'settings';
+    showScreen('contact', { noPush: true });
+    renderContact();
+  }
+  function renderContact() {
+    var box = $('contactContent');
+    if (!box) return;
+    box.innerHTML =
+      '<div class="contact-card">' +
+        '<div class="contact-head">' + icon('mail', 'contact-ico') +
+          '<div><h3>反馈建议</h3><p>Bug 反馈 · 功能建议</p></div>' +
+        '</div>' +
+        '<p class="contact-text">使用遇影时遇到 Bug，或者有想增加的新功能，欢迎把 <b>Bug 截图</b>和<b>详细故障情况</b>，或建议的具体内容发到作者邮箱：</p>' +
+        '<div class="contact-mail">' +
+          '<b>' + CONTACT_EMAIL + '</b>' +
+          '<button class="btn primary contact-copy" type="button" data-contact-copy="1">复制邮箱</button>' +
+        '</div>' +
+        '<p class="contact-tip">反馈 Bug 时，请尽量说明在哪个页面、做了什么操作、出现了什么情况；功能建议可以写写想解决什么问题、平时怎么用。</p>' +
+      '</div>' +
+      '<div class="contact-card contact-donate">' +
+        '<div class="contact-head">' + icon('heart', 'contact-ico') +
+          '<div><h3>鼓励一下作者</h3><p>感谢你的支持</p></div>' +
+        '</div>' +
+        '<p class="contact-text">如果遇影帮到了你，欢迎扫码鼓励一下作者。</p>' +
+        '<div class="contact-qr"><img src="alipay-qr.png" alt="作者支付宝收款二维码" width="220" height="220"></div>' +
+        '<p class="contact-qr-cap">支付宝扫码</p>' +
+      '</div>';
+  }
+  function copyContactEmail() {
+    var email = CONTACT_EMAIL;
+    try {
+      if (window.bridge && window.bridge.copyText) {
+        var copied = window.bridge.copyText(email);
+        if (copied !== false) {
+          haptic(8);
+          toast('邮箱已复制');
+          return;
+        }
+      }
+    } catch (e) {}
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = email;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      toast(ok ? '邮箱已复制' : '请长按邮箱地址复制');
+    } catch (e2) {
+      toast('请长按邮箱地址复制');
+    }
+  }
+  function onContactClick(e) {
+    if (e.target.closest('[data-contact-copy]')) copyContactEmail();
   }
 
   // ---------- info sheet & range info ----------
@@ -6758,12 +7787,15 @@ function cardThumbUrl(a) {
     var rows = [];
     rows.push(['文件名', a.n || '未命名']);
     rows.push(['类型', a.t === 'v' ? '视频' : (a.sc ? '截图' : '照片')]);
-    if (isLiveAsset(a)) rows.push(['实况', '动态照片']);
+    if (isLiveAsset(a)) rows.push(['实况', liveInfoUncertain(a) ? '动态照片（待确认）' : '动态照片']);
+    var companion = (a.t === 'i') ? liveCompanionOf(a) : null;
+    if (companion) rows.push(['实况附片', (companion.n || '视频') + ' · ' + fmtSize(companion.s)]);
     rows.push(['时间', a.d ? dateTimeLabel(a.d) : '日期未知']);
     if (a.w && a.h) rows.push(['分辨率', a.w + ' × ' + a.h]);
     if (a.s != null) rows.push(['大小', fmtSize(a.s)]);
     if (a.t === 'v' && a.du) rows.push(['时长', fmtDur(a.du)]);
     rows.push(['相册', albumLabel(albumKeyOf(a))]);
+    var storyEligibleFlag = storyEligible(a);
     var loc = locCached(a);
     var locText;
     if (loc) locText = loc;
@@ -6776,13 +7808,18 @@ function cardThumbUrl(a) {
     for (var i = 0; i < rows.length; i++) {
       h += '<div class="info-row"><span>' + rows[i][0] + '</span><b>' + esc(String(rows[i][1])) + '</b></div>';
     }
-    return h + '</div>';
+    h += '</div>';
+    if (companion) h += '<button type="button" class="btn block info-live-btn" id="infoLiveCompanion">查看实况附片</button>';
+    if (storyEligibleFlag) h += '<div class="info-row info-story-row"><span>照片故事</span><button type="button" class="btn small" data-info-story="' + a.id + '">写故事 / 看故事</button></div>';
+    return h;
   }
   function renderInfoSheet(a) {
     if (!a) return;
     if (S.infoCustom) { renderRangeInfoBody(); return; }
     $('infoTitle').textContent = a.t === 'v' ? '视频信息' : (a.sc ? '截图信息' : '照片信息');
     $('infoBody').innerHTML = infoRowsHtml(a);
+    var liveBtn = $('infoLiveCompanion');
+    if (liveBtn) liveBtn.addEventListener('click', function () { openLiveCompanion(a); });
   }
   function openInfoSheet(a) {
     if (!a) return;
@@ -6822,9 +7859,477 @@ function cardThumbUrl(a) {
     S.infoCustom = false;
   }
 
+  // ---------- 照片故事（仅本地私有文字） ----------
+
+  var STORY_MAX_CHARS = 500;
+  var STORY_MAX_BYTES = 2000;
+  function storySupported() {
+    return !!(window.bridge && typeof window.bridge.storyRequest === 'function');
+  }
+  function storyEligible(a) {
+    if (!storySupported()) return false;
+    if (!a || a.t !== 'i') return false;
+    if (isCompanionVideo(a)) return false;
+    if (!validAccessible(a)) return false;
+    if (S.state && S.state.trash && S.state.trash[a.id]) return false;
+    if (S.state && S.state.gone && S.state.gone[a.id]) return false;
+    return true;
+  }
+
+  function storyIdentityOf(a) {
+    return {
+      vol: String(a && a.vol || ''),
+      p: String(a && a.p || ''),
+      n: String(a && a.n || ''),
+      s: Number(a && a.s || 0),
+      d: Number(a && a.d || 0)
+    };
+  }
+
+  function storyReqId() {
+    S.story.reqSeq = (S.story.reqSeq || 0) + 1;
+    return 'st' + S.story.reqSeq + '-' + Date.now();
+  }
+
+  function storyNormalizeText(raw) {
+    var v = String(raw == null ? '' : raw);
+    return v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  }
+
+  function storyUtf8Bytes(text) {
+    try {
+      if (window.TextEncoder) return new TextEncoder().encode(text).length;
+    } catch (e) {}
+    return unescape(encodeURIComponent(text)).length;
+  }
+
+  function storyMeasure(raw) {
+    var text = storyNormalizeText(raw);
+    var chars = Array.from(text).length;
+    var bytes = storyUtf8Bytes(text);
+    return {
+      text: text,
+      chars: chars,
+      bytes: bytes,
+      overChars: chars > STORY_MAX_CHARS,
+      overBytes: bytes > STORY_MAX_BYTES
+    };
+  }
+
+  function updateStoryCount() {
+    var el = $('storyCount');
+    var input = storyInputEl();
+    if (!el) return;
+    var m = storyMeasure(input ? input.value : '');
+    el.textContent = m.chars + '/' + STORY_MAX_CHARS;
+    el.classList.toggle('err', m.overChars || m.overBytes);
+  }
+
+  function setStoryState(text) {
+    var el = $('storyState');
+    if (el) el.textContent = text || '';
+  }
+
+  function setStoryMsg(text, kind) {
+    var el = $('storyMsg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'story-msg' + (kind === 'err' ? ' err' : (kind === 'ok' ? ' ok' : ''));
+  }
+
+  function storyInputEl() { return $('storyInput'); }
+
+  function updateStoryDirty() {
+    var st = S.story;
+    if (!st.open || !st.loadedOk || st.loading || st.saving || st.deleting) return;
+    var input = storyInputEl();
+    if (!input) return;
+    var clean = storyNormalizeText(input.value);
+    if (clean !== input.value) input.value = clean;
+    var m = storyMeasure(input.value);
+    updateStoryCount();
+    if (m.overChars) setStoryMsg('故事最多 ' + STORY_MAX_CHARS + ' 个字，当前 ' + m.chars + ' 字，请删减后再保存。', 'err');
+    else if (m.overBytes) setStoryMsg('故事最多 ' + STORY_MAX_BYTES + ' 字节，当前 ' + m.bytes + ' 字节，请删减后再保存。', 'err');
+    else if (input.value !== st.original) setStoryMsg('有未保存的修改', '');
+    else setStoryMsg('', '');
+    updateStoryButtons();
+  }
+
+  function updateStoryButtons() {
+    var st = S.story;
+    var saveBtn = $('storySaveBtn'), delBtn = $('storyDeleteBtn'), cancelBtn = $('storyCancelBtn'), closeBtn = $('storyCloseBtn');
+    var input = storyInputEl();
+    var ready = st.open && st.loadedOk && !st.loading;
+    var m = input ? storyMeasure(input.value) : null;
+    var over = !!(m && (m.overChars || m.overBytes));
+    var empty = !(m && m.text.trim());
+    var unchanged = !!(m && st.exists && st.loadedOk && m.text === st.original);
+    if (saveBtn) {
+      saveBtn.disabled = !ready || st.saving || st.deleting || over || empty || unchanged;
+      saveBtn.textContent = st.saving ? '保存中…' : '保存';
+    }
+    if (delBtn) {
+      delBtn.classList.toggle('hidden', !(st.open && st.exists && st.loadedOk));
+      delBtn.disabled = st.saving || st.deleting || st.loading;
+      delBtn.textContent = st.deleting ? '删除中…' : '删除故事';
+    }
+    if (cancelBtn) cancelBtn.disabled = st.saving || st.deleting;
+    if (closeBtn) closeBtn.disabled = st.saving || st.deleting;
+    if (input) {
+      input.disabled = !st.open || !st.loadedOk || st.loading || st.saving || st.deleting;
+      input.readOnly = st.saving || st.deleting;
+    }
+  }
+
+  function storyCall(payload) {
+    var st = S.story;
+    try {
+      if (!window.bridge || typeof window.bridge.storyRequest !== 'function') throw new Error('missing');
+      window.bridge.storyRequest(JSON.stringify(payload));
+    } catch (e) {
+      if (window.onStoryResult) window.onStoryResult(JSON.stringify({
+        reqId: payload.reqId, op: payload.op, gen: payload.gen, id: payload.id, ok: false,
+        status: 'error', message: '当前版本不支持故事存储'
+      }));
+    }
+  }
+
+  function openStoryEditor(a) {
+    if (S.story.open) return;
+    if (!storyEligible(a)) { toast('仅普通照片可以写故事'); return; }
+    var st = S.story;
+    var ident = storyIdentityOf(a);
+    st.open = true;
+    st.gen = (st.gen || 0) + 1;
+    st.targetId = a.id;
+    st.target = a;
+    st.identity = ident;
+    st.original = '';
+    st.rev = 0;
+    st.exists = false;
+    st.loading = true;
+    st.loadedOk = false;
+    st.saving = false;
+    st.deleting = false;
+    st.saveText = '';
+    st.rid = '';
+    st.proof = '';
+    st.getMode = '';
+    st.refreshDraft = '';
+    st.op = 'get';
+    st.reqId = storyReqId();
+    var thumb = $('storyThumb');
+    if (thumb) thumb.src = previewThumbUrl(a);
+    var nameEl = $('storyTargetName');
+    if (nameEl) nameEl.textContent = a.n || '未命名';
+    var subEl = $('storyTargetSub');
+    if (subEl) subEl.textContent = (a.d ? dateTimeLabel(a.d) : '日期未知') + ' · ' + fmtSize(a.s);
+    var input = storyInputEl();
+    if (input) { input.value = ''; input.disabled = true; input.readOnly = false; }
+    updateStoryCount();
+    setStoryState('正在读取已保存的故事…');
+    setStoryMsg('', '');
+    updateStoryButtons();
+    var sheet = $('storySheet');
+    if (sheet) sheet.classList.remove('hidden');
+    syncBack();
+    var payload = {
+      reqId: st.reqId, op: 'get', gen: st.gen, id: a.id,
+      vol: ident.vol, p: ident.p, n: ident.n, s: ident.s, d: ident.d
+    };
+    storyCall(payload);
+  }
+
+  function finishStoryClose() {
+    var st = S.story;
+    if (!st) return;
+    st.open = false;
+    st.gen = (st.gen || 0) + 1;
+    st.reqId = '';
+    st.op = '';
+    st.targetId = 0;
+    st.target = null;
+    st.identity = null;
+    st.original = '';
+    st.rev = 0;
+    st.exists = false;
+    st.loading = false;
+    st.loadedOk = false;
+    st.saving = false;
+    st.deleting = false;
+    st.saveText = '';
+    st.rid = '';
+    st.proof = '';
+    st.getMode = '';
+    st.refreshDraft = '';
+    var sheet = $('storySheet');
+    if (sheet) sheet.classList.add('hidden');
+    var input = storyInputEl();
+    if (input) { input.value = ''; input.disabled = true; input.readOnly = false; }
+    updateStoryCount();
+    setStoryState('');
+    setStoryMsg('', '');
+    syncBack();
+    if (S.liveScanDone && !S.liveScanSettled) scheduleLiveScanRefresh(S.liveScanGen);
+  }
+
+  function forceCloseStory() {
+    if (S.confirmKind === 'story-discard' || S.confirmKind === 'story-delete' || S.confirmKind === 'story-conflict') closeConfirm();
+    if (S.story && S.story.open) finishStoryClose();
+  }
+
+  function requestCloseStory() {
+    var st = S.story;
+    if (!st || !st.open) return;
+    if (st.saving || st.deleting) return;
+    if (st.loading) { finishStoryClose(); return; }
+    var input = storyInputEl();
+    if (input && input.value !== st.original) {
+      confirmBox('还没保存这段故事', '关闭后这次修改会丢失。', '放弃修改', function () {
+        finishStoryClose();
+      }, 'story-discard', null, '继续编辑');
+      return;
+    }
+    finishStoryClose();
+  }
+
+  function refreshStorySession(keepDraft) {
+    var st = S.story;
+    if (!st || !st.open || st.loading || st.saving || st.deleting || !st.identity) return;
+    var input = storyInputEl();
+    st.getMode = keepDraft ? 'keep' : 'replace';
+    st.refreshDraft = keepDraft && input ? input.value : '';
+    st.proof = '';
+    st.rid = '';
+    st.loading = true;
+    st.loadedOk = false;
+    st.op = 'get';
+    st.reqId = storyReqId();
+    updateStoryButtons();
+    setStoryState('正在读取最新内容…');
+    setStoryMsg('', '');
+    storyCall({
+      reqId: st.reqId, op: 'get', gen: st.gen, id: st.targetId,
+      vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d
+    });
+  }
+
+  function saveStory() {
+    var st = S.story;
+    if (!st || !st.open || st.loading || st.saving || st.deleting || !st.loadedOk) return;
+    var input = storyInputEl();
+    if (!input) return;
+    var m = storyMeasure(input.value);
+    updateStoryCount();
+    if (!m.text.trim()) {
+      setStoryMsg(st.exists ? '故事内容不能为空；要删除请用「删除故事」。' : '先写一点内容再保存。', 'err');
+      return;
+    }
+    if (m.overChars) {
+      setStoryMsg('故事最多 ' + STORY_MAX_CHARS + ' 个字，当前 ' + m.chars + ' 字，请删减后再保存。', 'err');
+      updateStoryButtons();
+      return;
+    }
+    if (m.overBytes) {
+      setStoryMsg('故事最多 ' + STORY_MAX_BYTES + ' 字节，当前 ' + m.bytes + ' 字节，请删减后再保存。', 'err');
+      updateStoryButtons();
+      return;
+    }
+    if (!st.rid || !st.proof) {
+      setStoryMsg('故事会话已失效，请关闭后重新打开。', 'err');
+      return;
+    }
+    st.saveText = m.text;
+    st.saving = true;
+    st.op = 'save';
+    st.reqId = storyReqId();
+    updateStoryButtons();
+    setStoryMsg('正在保存…', '');
+    storyCall({
+      reqId: st.reqId, op: 'save', gen: st.gen, id: st.targetId,
+      vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d,
+      expectedRev: st.rev, rid: st.rid, proof: st.proof, text: m.text
+    });
+  }
+
+  function deleteStoryNow() {
+    var st = S.story;
+    if (!st || !st.open || !st.exists || st.loading || st.saving || st.deleting) return;
+    if (!st.rid || !st.proof) {
+      setStoryMsg('故事会话已失效，请关闭后重新打开。', 'err');
+      return;
+    }
+    st.deleting = true;
+    st.op = 'delete';
+    st.reqId = storyReqId();
+    updateStoryButtons();
+    setStoryMsg('正在删除…', '');
+    storyCall({
+      reqId: st.reqId, op: 'delete', gen: st.gen, id: st.targetId,
+      vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d,
+      expectedRev: st.rev, rid: st.rid, proof: st.proof
+    });
+  }
+
+  function askDeleteStory() {
+    var st = S.story;
+    if (!st || !st.open || !st.exists || st.loading || st.saving || st.deleting) return;
+    confirmBox('删除这段故事？', '只删除这段文字，照片会保留。删除后无法恢复。', '删除故事', function () {
+      deleteStoryNow();
+    }, 'story-delete', function () {
+      var input = storyInputEl();
+      if (input && !input.disabled) { try { input.focus(); } catch (e) {} }
+    });
+  }
+
+  window.onStoryResult = function (raw) {
+    var st = S.story;
+    if (!st || !st.open) return;
+    var res;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return; }
+    if (!res) return;
+    if (String(res.reqId || '') !== String(st.reqId || '')) return;
+    if (Number(res.gen) !== Number(st.gen)) return;
+    if (Number(res.id) !== Number(st.targetId)) return;
+    if (String(res.op || '') !== String(st.op || '')) return;
+    var op = st.op;
+    st.reqId = '';
+    var input = storyInputEl();
+    if (!res.ok) {
+      var msg = res.message || '操作失败，请重试';
+      if (op === 'get') {
+        st.loading = false;
+        st.loadedOk = false;
+        st.getMode = '';
+        st.refreshDraft = '';
+        setStoryState('');
+        setStoryMsg(msg + '。请关闭后重新打开。', 'err');
+        updateStoryButtons();
+        return;
+      }
+      if (op === 'save') {
+        st.saving = false;
+        if (res.status === 'conflict' && Number(res.rev) > 0) {
+          setStoryMsg(res.message || '故事已在其他窗口更新', 'err');
+          updateStoryButtons();
+          var cGen = st.gen;
+          var cTarget = st.targetId;
+          confirmBox('故事已在其他窗口更新', '载入最新会替换当前草稿；选择保留我的草稿后，再次保存将覆盖最新内容。', '载入最新', function () {
+            if (!S.story || !S.story.open || S.story.gen !== cGen || S.story.targetId !== cTarget) return;
+            refreshStorySession(false);
+          }, 'story-conflict', function () {
+            if (!S.story || !S.story.open || S.story.gen !== cGen || S.story.targetId !== cTarget) return;
+            refreshStorySession(true);
+          }, '保留我的草稿');
+          return;
+        }
+        if (res.status === 'stale' || res.status === 'identity_changed') {
+          st.loadedOk = false;
+          st.rid = '';
+          st.proof = '';
+          setStoryMsg(msg + '。请关闭后重新打开。', 'err');
+        } else {
+          setStoryMsg(msg, 'err');
+        }
+        updateStoryButtons();
+        return;
+      }
+      if (op === 'delete') {
+        st.deleting = false;
+        setStoryMsg(msg, 'err');
+        updateStoryButtons();
+        return;
+      }
+      updateStoryButtons();
+      return;
+    }
+    if (op === 'get') {
+      var gotMode = st.getMode || '';
+      st.loading = false;
+      if ((res.status === 'stored' || res.status === 'empty') && res.rid && res.proof) {
+        st.rid = String(res.rid);
+        st.proof = String(res.proof);
+        st.loadedOk = true;
+        if (gotMode === 'keep') {
+          var keep = st.refreshDraft != null ? st.refreshDraft : '';
+          st.exists = res.status === 'stored';
+          st.rev = res.status === 'stored' ? (Number(res.rev) || 0) : 0;
+          st.original = res.status === 'stored' ? String(res.text == null ? '' : res.text) : '';
+          if (input) input.value = keep;
+          updateStoryCount();
+          setStoryState(st.exists ? '已保存的故事' : '还没有故事，写下第一句吧。');
+          setStoryMsg(st.exists ? '已载入最新版本；已保留你的草稿，再次保存将覆盖最新故事。' : '最新故事为空；已保留你的草稿。', 'ok');
+        } else {
+          if (res.status === 'stored') {
+            st.exists = true;
+            st.rev = Number(res.rev) || 0;
+            st.original = String(res.text == null ? '' : res.text);
+            if (input) input.value = st.original;
+            updateStoryCount();
+            setStoryState('已保存的故事');
+            setStoryMsg(gotMode === 'replace' ? '已载入最新内容' : '', gotMode === 'replace' ? 'ok' : '');
+          } else {
+            st.exists = false;
+            st.rev = 0;
+            st.original = '';
+            if (input) input.value = '';
+            updateStoryCount();
+            setStoryState('还没有故事，写下第一句吧。');
+            setStoryMsg(gotMode === 'replace' ? '已载入最新内容' : '', gotMode === 'replace' ? 'ok' : '');
+          }
+        }
+        st.getMode = '';
+        st.refreshDraft = '';
+        updateStoryButtons();
+        if (input) { try { input.focus(); } catch (e) {} }
+        syncBack();
+        return;
+      }
+      st.loadedOk = false;
+      st.getMode = '';
+      st.refreshDraft = '';
+      setStoryState('');
+      setStoryMsg(res.status === 'error' ? (res.message || '读取故事失败，请关闭后重新打开') : '故事会话凭据无效，请关闭后重新打开。', 'err');
+      updateStoryButtons();
+      return;
+    }
+    if (op === 'save') {
+      st.saving = false;
+      if (res.rid && res.proof) {
+        st.rid = String(res.rid);
+        st.proof = String(res.proof);
+      }
+      st.loadedOk = true;
+      st.exists = true;
+      st.rev = Number(res.rev) || st.rev;
+      st.original = String(res.text == null ? st.saveText : res.text);
+      if (input) input.value = st.original;
+      updateStoryCount();
+      setStoryState('已保存的故事');
+      setStoryMsg('已保存', 'ok');
+      updateStoryButtons();
+      syncBack();
+      return;
+    }
+    if (op === 'delete') {
+      st.deleting = false;
+      if (res.status === 'deleted' || res.status === 'empty') {
+        finishStoryClose();
+        toast('故事已删除，照片已保留');
+      } else {
+        setStoryMsg(res.message || '删除失败，请重试', 'err');
+        updateStoryButtons();
+      }
+      return;
+    }
+  };
+
   // ---------- memory: today set consistency (P2-06) ----------
 
   function openMemory(mode) {
+    S.memory.drag = null;
+    S.memory.shownId = 0;
+    S.memory.viewId = (S.memory.viewId || 0) + 1;
     S.memory.mode = mode === 'today' ? 'today' : 'random';
     S.memory.idx = 0;
     S.memory.cleared = false;
@@ -6834,7 +8339,7 @@ function cardThumbUrl(a) {
       if (a) { S.memory.lastId = a.id; haptic(8); } else S.memory.cleared = true;
     } else {
       var allToday = todayMemories();
-      S.memory.docList = allToday.filter(function (x) { return !isProcessed(x); });
+      S.memory.docList = allToday.filter(function (x) { return !isProcessed(x) && !isFoldedForDisplay(x); });
       S.memory.list = S.memory.docList.slice();
       if (!S.memory.list.length) S.memory.cleared = allToday.length > 0;
     }
@@ -6856,6 +8361,7 @@ function cardThumbUrl(a) {
     if (S.screen === 'color') renderColorPage();
     if (S.screen === 'stats') renderStats();
     if (S.screen === 'about') renderAbout();
+    if (S.screen === 'contact') renderContact();
     updateTabbar();
     updateHeader();
     applyKeepAwake();
@@ -6880,6 +8386,7 @@ function cardThumbUrl(a) {
     }
   }
   function ensureLoaded(opts) {
+    invalidateTrashConfirm();
     opts = opts || {};
     var force = !!opts.force;
     if (!force && S.loaded && S.loadedPerm === S.perm && !S.loadError && !S.stale) {
@@ -6896,6 +8403,7 @@ function cardThumbUrl(a) {
     if (S.screen === 'home') renderHome();
     setTimeout(function () {
       var raw = null, failed = false;
+      syncLiveCachePref();
       try {
         raw = window.bridge.loadAssets();
         if (raw == null) failed = true;
@@ -6925,6 +8433,7 @@ function cardThumbUrl(a) {
           S.stale = false;
           recomputeDeck();
           toast('读取相册失败，请重试');
+          startLiveScan();
         }
         renderAllAfterLoad();
         if (S.reloadQueued) { S.reloadQueued = false; ensureLoaded({ force: true }); }
@@ -6968,6 +8477,7 @@ function cardThumbUrl(a) {
       if (S.similar.status === 'scanning') { try { window.bridge.cancelSimilarScan(); } catch (e) {} }
       S.similar.status = 'idle';
       resetSimilarResults();
+      startLiveScan();
       recomputeDeck();
       saveState();
       renderAllAfterLoad();
@@ -6986,6 +8496,7 @@ function cardThumbUrl(a) {
     if (S.similar.status === 'scanning') { try { window.bridge.cancelSimilarScan(); } catch (e) {} }
     S.similar.status = 'idle';
     resetSimilarResults();
+    if (S.story && S.story.open) forceCloseStory();
     closePreview();
     S.previewOverride = null;
     if (S.infoTarget || sheetCtl.info && sheetCtl.info.isOpen()) { closeInfoSheet(); }
@@ -6995,6 +8506,9 @@ function cardThumbUrl(a) {
     S.similar.entries = [];
   }
   window.onPermission = function (perm) {
+    invalidatePurgeConfirm();
+    invalidateTrashConfirm();
+    if (S.postcard && (S.postcard.open || sheetVisible('postcardSheet'))) postcardCloseNow();
     S.perm = perm || 'none';
     dropTransientForPermChange();
     S.assets = [];
@@ -7027,7 +8541,607 @@ function cardThumbUrl(a) {
 
   // ---------- app lifecycle ----------
 
+  function postcardBridgeReady() {
+    return !!(window.bridge && typeof window.bridge.postcardPrepare === 'function'
+      && typeof window.bridge.postcardShare === 'function' && typeof window.bridge.postcardCancel === 'function');
+  }
+  function postcardIdentityOf(a) {
+    return { vol: String(a && a.vol || ''), p: String(a && a.p || ''), n: String(a && a.n || ''),
+      s: Number(a && a.s || 0), d: Number(a && a.d || 0),
+      t: String(a && a.t == null ? '' : a.t), m: String(a && a.m || '') };
+  }
+  function postcardSnapshotOf(a) {
+    var id = postcardIdentityOf(a);
+    id.id = Number(a && a.id || 0);
+    return id;
+  }
+  function postcardSameSnapshot(a, snap) {
+    if (!a || !snap) return false;
+    if (Number(a.id) !== Number(snap.id)) return false;
+    var cur = postcardIdentityOf(a);
+    return cur.vol === snap.vol && cur.p === snap.p && cur.n === snap.n && cur.s === snap.s
+      && cur.d === snap.d && cur.t === snap.t && cur.m === snap.m;
+  }
+  function postcardStillCurrent() {
+    var st = S.postcard;
+    if (!st || !st.open) return false;
+    var mem = S.memory || {};
+    if (Number(mem.viewId || 0) !== Number(st.viewId)) return false;
+    if (Number(mem.shownId || 0) !== Number(st.shownId)) return false;
+    if (String(mem.mode || '') !== String(st.mode)) return false;
+    var a = S.byId ? S.byId[st.assetId] : null;
+    if (!a || a.t === 'v') return false;
+    if (!postcardSameSnapshot(a, st.snapshot)) return false;
+    return !!validAccessible(a);
+  }
+  function postcardDateParts(a) {
+    var out = { year: '', date: '', time: '' };
+    if (!a || !(Number(a.d) > 0)) return out;
+    var d = new Date(Number(a.d));
+    if (isNaN(d.getTime())) return out;
+    var ago = yearsAgo(a.d);
+    out.year = ago > 0 ? (ago + ' 年前') : '';
+    out.date = d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
+    out.time = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    return out;
+  }
+  function postcardCityOf(a) {
+    var raw = locCached(a);
+    if (!raw) return '';
+    var city = String(raw).split('·')[0].trim();
+    var out = '', n = 0;
+    for (var i = 0; i < city.length && n < 20; i++) {
+      var c = city.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < city.length) {
+        var d = city.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) { out += city.charAt(i) + city.charAt(i + 1); i++; n++; continue; }
+      }
+      out += city.charAt(i); n++;
+    }
+    return out.trim();
+  }
+  function postcardCodePoints(v) {
+    v = String(v == null ? '' : v);
+    var n = 0;
+    for (var i = 0; i < v.length; i++) {
+      var c = v.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < v.length) {
+        var d = v.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) i++;
+      }
+      n++;
+    }
+    return n;
+  }
+  var POSTCARD_PREVIEW_TPL = {
+    blindbox: {
+      title: '回忆盲盒', iconLeft: 70, iconTop: 53, iconW: 85, iconH: 92,
+      titleLeft: 186, titleBaseline: 141, relBaseline: 140
+    },
+    today: {
+      title: '那年今日', iconLeft: 69, iconTop: 77, iconW: 89, iconH: 68,
+      titleLeft: 193, titleBaseline: 148, relBaseline: 142
+    }
+  };
+  function postcardIconSvg(tpl) {
+    if (tpl === 'today') {
+      return '<svg viewBox="0 0 89 68" aria-hidden="true"><path d="M0 66 L14 14 L72 13 L69 67 Z M72 15 L88 58 L70 59" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="31" cy="13" r="9" fill="none" stroke="currentColor" stroke-width="5"/><circle cx="63" cy="13" r="9" fill="none" stroke="currentColor" stroke-width="5"/><path d="M42 26.5 Q45.2 35.8 54 39 Q45.2 42.2 42 51.5 Q38.8 42.2 30 39 Q38.8 35.8 42 26.5 Z" fill="currentColor"/></svg>';
+    }
+    return '<svg viewBox="0 0 85 92" aria-hidden="true"><path d="M6 58 L36 46 L67 58 L39 70 Z" fill="currentColor" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 58 L7 83 L39 92 L67 81 L67 58 M39 70 L39 92" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M0 48 L3 36 L35 19 L40 37 Z" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M42 44 Q48 31 61 25" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><path d="M72.5 -1 Q75.7 8.3 84.5 11.5 Q75.7 14.7 72.5 24 Q69.3 14.7 60.5 11.5 Q69.3 8.3 72.5 -1 Z" fill="currentColor"/></svg>';
+  }
+  function postcardBrandSvg() {
+    return '<svg viewBox="0 0 52 37" aria-hidden="true"><rect x="0.5" y="0.5" width="25.5" height="24.5" rx="5" fill="none" stroke="currentColor" stroke-width="5"/><rect x="13" y="9" width="39" height="28" rx="5" style="fill:var(--postcard-paper,#F7F2E8)" stroke="currentColor" stroke-width="5"/></svg>';
+  }
+  function postcardCleanText(v) {
+    return String(v == null ? '' : v).replace(/\u0000/g, ' ').trim();
+  }
+  function postcardFooterDate(date, showYear) {
+    date = String(date || '');
+    if (!showYear && date.length > 5 && date.charAt(4) === '.' && /^\d{4}$/.test(date.slice(0, 4))) return date.slice(5);
+    return date;
+  }
+  var postcardMeasureCtx = null;
+  function postcardMeasureWidth(text) {
+    if (!postcardMeasureCtx) {
+      var c = document.createElement('canvas');
+      var ctx = c.getContext && c.getContext('2d');
+      if (ctx) {
+        var cv = $('postcardCanvas');
+        var fam = cv && window.getComputedStyle ? window.getComputedStyle(cv).fontFamily : '';
+        ctx.font = '34px ' + (fam || 'serif');
+        postcardMeasureCtx = ctx;
+      }
+    }
+    if (!postcardMeasureCtx) return String(text == null ? '' : text).length * 34;
+    return postcardMeasureCtx.measureText(String(text == null ? '' : text)).width;
+  }
+  function postcardCodePointArray(v) {
+    v = String(v == null ? '' : v);
+    var out = [];
+    for (var i = 0; i < v.length; i++) {
+      var c = v.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < v.length) {
+        var d = v.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) { out.push(v.charAt(i) + v.charAt(i + 1)); i++; continue; }
+      }
+      out.push(v.charAt(i));
+    }
+    return out;
+  }
+  function postcardWrapText(text, maxWidth) {
+    var cps = postcardCodePointArray(text);
+    var lines = [];
+    var i = 0;
+    while (i < cps.length) {
+      var line = '';
+      while (i < cps.length) {
+        var candidate = line + cps[i];
+        if (line && postcardMeasureWidth(candidate) > maxWidth) break;
+        line = candidate;
+        i++;
+      }
+      lines.push(line);
+    }
+    return lines;
+  }
+  function postcardPreviewTemplate(tpl) {
+    return POSTCARD_PREVIEW_TPL[tpl] || POSTCARD_PREVIEW_TPL.blindbox;
+  }
+  function postcardPreviewLines(st, showLoc, caption) {
+    var lines = [];
+    if (showLoc && st.baseCity) lines = lines.concat(postcardWrapText(st.baseCity, 778));
+    if (caption) lines = lines.concat(postcardWrapText(caption, 778));
+    return lines;
+  }
+  function postcardPhotoSize(a) {
+    var img = $('postcardPreviewPhoto');
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      return { w: img.naturalWidth, h: img.naturalHeight };
+    }
+    if (a && Number(a.w) > 0 && Number(a.h) > 0) return { w: Number(a.w), h: Number(a.h) };
+    return { w: 3, h: 4 };
+  }
+  function postcardPreviewMaxH() {
+    return Math.max(180, Math.floor((window.innerHeight || 700) * 0.38));
+  }
+  function postcardFitPreview(height) {
+    var wrap = $('postcardPreviewWrap');
+    var cv = $('postcardCanvas');
+    if (!wrap || !cv) return;
+    var h = Number(height || cv.getAttribute('data-canvas-height') || 0);
+    if (!(h > 0)) h = 1440;
+    var width = wrap.clientWidth || Math.max(240, (window.innerWidth || 360) - 36);
+    var scale = Math.min(width / 1080, postcardPreviewMaxH() / h);
+    if (!(scale > 0)) scale = width / 1080;
+    wrap.style.height = Math.ceil(h * scale) + 'px';
+    wrap.style.aspectRatio = 'auto';
+    cv.style.transform = 'translateX(-50%) scale(' + scale + ')';
+  }
+  function postcardFitGenerated(w, h) {
+    var wrap = $('postcardPreviewWrap');
+    if (!wrap) return;
+    w = Number(w) > 0 ? Number(w) : 1080;
+    h = Number(h) > 0 ? Number(h) : 1440;
+    var width = wrap.clientWidth || Math.max(240, (window.innerWidth || 360) - 36);
+    var scale = Math.min(width / w, postcardPreviewMaxH() / h);
+    if (!(scale > 0)) scale = width / w;
+    wrap.style.height = Math.ceil(h * scale) + 'px';
+    wrap.style.aspectRatio = 'auto';
+  }
+  function postcardLayoutPreview() {
+    var st = S.postcard;
+    if (!st || !st.open) return null;
+    var a = S.byId ? S.byId[st.assetId] : null;
+    if (!a) return null;
+    var cv = $('postcardCanvas');
+    if (!cv) return null;
+    var showYear = postcardSwitchOn('postcardShowYear');
+    var showLoc = postcardSwitchOn('postcardShowLoc');
+    var input = $('postcardCaption');
+    var caption = postcardCleanText(input ? input.value : '');
+    var info = postcardPreviewTemplate(st.template);
+    var size = postcardPhotoSize(a);
+    var photoH = Math.max(544.5, Math.min(1290.6667, 968 * size.h / Math.max(1, size.w)));
+    var photoBottom = 196 + photoH;
+    var footerBaseline = photoBottom + 100;
+    var lines = postcardPreviewLines(st, showLoc, caption);
+    var metaFirst = lines.length ? footerBaseline + 58 : 0;
+    var brandBaseline = lines.length ? metaFirst + (lines.length - 1) * 46 : footerBaseline;
+    var height = Math.ceil(brandBaseline + 74);
+    cv.style.height = height + 'px';
+    cv.setAttribute('data-canvas-height', String(height));
+    cv.setAttribute('data-template', st.template);
+    var icon = $('postcardPreviewIcon');
+    if (icon) {
+      icon.style.left = info.iconLeft + 'px';
+      icon.style.top = info.iconTop + 'px';
+      icon.style.width = info.iconW + 'px';
+      icon.style.height = info.iconH + 'px';
+      var svg = postcardIconSvg(st.template);
+      if (icon.getAttribute('data-svg') !== svg) { icon.innerHTML = svg; icon.setAttribute('data-svg', svg); }
+    }
+    var title = $('postcardPreviewTitle');
+    if (title) {
+      title.textContent = info.title;
+      title.style.left = info.titleLeft + 'px';
+      title.style.top = (info.titleBaseline - 74 * 0.88) + 'px';
+    }
+    var rel = $('postcardPreviewRel');
+    if (rel) {
+      rel.textContent = showYear ? String(st.baseYear || '') : '';
+      rel.style.display = rel.textContent ? '' : 'none';
+      rel.style.right = '62px';
+      rel.style.top = (info.relBaseline - 44 * 0.88) + 'px';
+    }
+    var frame = cv.querySelector('.postcard-canvas-photo');
+    if (frame) {
+      frame.style.top = '196px';
+      frame.style.height = photoH + 'px';
+    }
+    var date = $('postcardPreviewDate');
+    if (date) date.textContent = postcardFooterDate(st.baseDate, showYear);
+    var time = $('postcardPreviewTime');
+    if (time) time.textContent = String(st.baseTime || '');
+    var footer = cv.querySelector('.postcard-canvas-footer');
+    if (footer) footer.style.top = (footerBaseline - 72 * 0.88) + 'px';
+    var meta = $('postcardPreviewMetaLines');
+    if (meta) {
+      var sig = lines.join('\u0001');
+      if (meta.getAttribute('data-lines') !== sig) {
+        meta.textContent = '';
+        for (var k = 0; k < lines.length; k++) {
+          var div = document.createElement('div');
+          div.textContent = lines[k];
+          meta.appendChild(div);
+        }
+        meta.setAttribute('data-lines', sig);
+      }
+      meta.style.display = lines.length ? '' : 'none';
+      if (lines.length) meta.style.top = (metaFirst - 35.92) + 'px';
+    }
+    var brand = $('postcardPreviewBrand');
+    if (brand) brand.style.top = (brandBaseline - 46 * 0.88) + 'px';
+    var brandIcon = $('postcardPreviewBrandIcon');
+    if (brandIcon) {
+      var bsvg = postcardBrandSvg();
+      if (brandIcon.getAttribute('data-svg') !== bsvg) { brandIcon.innerHTML = bsvg; brandIcon.setAttribute('data-svg', bsvg); }
+    }
+    st.previewHeight = height;
+    postcardUpdatePreviewMeta();
+    postcardFitPreview(height);
+    return { height: height, photoHeight: photoH, lines: lines.length };
+  }
+  function postcardShowLivePreview(a) {
+    var cv = $('postcardCanvas');
+    var img = $('postcardImg');
+    var ph = $('postcardPlaceholder');
+    var photo = $('postcardPreviewPhoto');
+    if (cv) cv.classList.remove('hidden');
+    if (img) { img.classList.add('hidden'); img.removeAttribute('src'); }
+    if (ph) ph.classList.add('hidden');
+    if (photo) {
+      photo.src = previewThumbUrl(a);
+    }
+    postcardLayoutPreview();
+  }
+  function postcardPreviewFailed() {
+    var st = S.postcard;
+    if (!st || !st.open || st.phase !== 'form') return;
+    var cv = $('postcardCanvas');
+    if (cv) cv.classList.add('hidden');
+    var ph = $('postcardPlaceholder');
+    if (ph) {
+      ph.textContent = (st.sourceLabel || '回忆盲盒') + ' · 无法预览照片';
+      ph.classList.remove('hidden');
+    }
+  }
+  function postcardRefit() {
+    var st = S.postcard;
+    if (!st || !st.open) return;
+    if (st.phase === 'form') {
+      var cv = $('postcardCanvas');
+      if (cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
+      else postcardFitGenerated(st.generatedW || 1080, st.generatedH || 1440);
+    } else if (st.phase === 'preview' || st.phase === 'shared') {
+      postcardFitGenerated(st.generatedW || 1080, st.generatedH || 1440);
+    }
+  }
+  function postcardSetMsg(text, kind) {
+    var el = $('postcardMsg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'postcard-msg' + (kind ? ' ' + kind : '');
+  }
+  function postcardSetSwitch(id, on) {
+    var el = $(id);
+    if (!el) return;
+    el.classList.toggle('on', !!on);
+    el.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+  function postcardSwitchOn(id) {
+    var el = $(id);
+    return !!(el && el.classList.contains('on'));
+  }
+  function postcardToggleSwitch(id) {
+    var st = S.postcard;
+    if (!st || !st.open || st.phase !== 'form' || st.busy) return;
+    var el = $(id);
+    if (!el || el.disabled) return;
+    postcardSetSwitch(id, !postcardSwitchOn(id));
+    haptic(5);
+    var cv = $('postcardCanvas');
+    if (cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
+  }
+  function postcardSetInputsDisabled(dis) {
+    var input = $('postcardCaption');
+    if (input) input.disabled = !!dis;
+    var a = $('postcardShowYear'), b = $('postcardShowLoc');
+    if (a) a.disabled = !!dis;
+    if (b) b.disabled = !!dis;
+  }
+  function postcardUpdateCount() {
+    var st = S.postcard;
+    if (!st) return 0;
+    var input = $('postcardCaption');
+    var n = postcardCodePoints(input ? input.value : '');
+    var c = $('postcardCount');
+    if (c) {
+      c.textContent = n + '/60';
+      c.classList.toggle('over', n > 60);
+    }
+    if (st.open && st.phase === 'form' && n > 60) {
+      postcardSetMsg('文案最多 60 字，请精简后再生成', 'err');
+    } else if (st.open && st.phase === 'form' && n <= 60 && $('postcardMsg') && $('postcardMsg').textContent === '文案最多 60 字，请精简后再生成') {
+      postcardSetMsg('', '');
+    }
+    var btn = $('postcardGenerateBtn');
+    if (btn && st.open && st.phase === 'form') btn.disabled = !!st.busy || n > 60 || !postcardBridgeReady();
+    var cv = $('postcardCanvas');
+    if (st.open && st.phase === 'form' && cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
+    return n;
+  }
+  function postcardUpdatePreviewMeta() {
+    var st = S.postcard;
+    var el = $('postcardPreviewMeta');
+    if (!st || !el) return;
+    var h = Number(st.previewHeight) > 0 ? Number(st.previewHeight) : 1440;
+    var locNote = st.baseCity ? (postcardSwitchOn('postcardShowLoc') ? ' · 含地点' : ' · 地点默认关闭') : '';
+    el.textContent = '成图 1080×' + h + ' · ' + (st.sourceLabel || '回忆明信片') + locNote;
+  }
+  function postcardResetUi() {
+    var img = $('postcardImg');
+    if (img) { img.classList.add('hidden'); img.removeAttribute('src'); }
+    var cv = $('postcardCanvas');
+    if (cv) { cv.classList.add('hidden'); cv.removeAttribute('data-canvas-height'); }
+    var pv = $('postcardPreviewPhoto');
+    if (pv) pv.removeAttribute('src');
+    var ph = $('postcardPlaceholder');
+    if (ph) ph.classList.remove('hidden');
+    var form = $('postcardForm');
+    if (form) form.classList.remove('hidden');
+    var after = $('postcardAfter');
+    if (after) after.classList.add('hidden');
+    var input = $('postcardCaption');
+    if (input) { input.value = ''; input.disabled = false; }
+    var sy = $('postcardShowYear'), sl = $('postcardShowLoc');
+    if (sy) sy.disabled = false;
+    if (sl) sl.disabled = false;
+    var share = $('postcardShareBtn');
+    if (share) { share.disabled = false; share.textContent = '分享明信片'; }
+    var gen = $('postcardGenerateBtn');
+    if (gen) { gen.disabled = false; gen.textContent = '生成预览'; }
+    postcardSetMsg('', '');
+  }
+  function openPostcard(a) {
+    if (!a || a.t === 'v') return;
+    var st = S.postcard;
+    if (!st || st.open) return;
+    var sheet = $('postcardSheet');
+    if (!sheet) return;
+    st.open = true;
+    st.viewId = Math.max(1, Number(S.memory && S.memory.viewId || 0));
+    st.mode = (S.memory && S.memory.mode === 'today') ? 'today' : 'random';
+    st.shownId = Number(a.id);
+    st.assetId = a.id;
+    st.snapshot = postcardSnapshotOf(a);
+    st.template = st.mode === 'today' ? 'today' : 'blindbox';
+    st.sourceLabel = st.mode === 'today' ? '那年今日' : '回忆盲盒';
+    var parts = postcardDateParts(a);
+    st.baseYear = parts.year;
+    st.baseDate = parts.date;
+    st.baseTime = parts.time;
+    st.baseCity = postcardCityOf(a);
+    st.previewHeight = 0; st.generatedW = 0; st.generatedH = 0;
+    st.seq = Number(st.seq || 0); st.reqId = ''; st.shareReqId = '';
+    st.busy = false; st.sharing = false; st.shared = false; st.phase = 'form'; st.token = 0;
+    postcardResetUi();
+    var ph = $('postcardPlaceholder');
+    if (ph) ph.textContent = st.sourceLabel + ' · 明信片';
+    var title = $('postcardTitle');
+    if (title) title.textContent = st.sourceLabel;
+    sheet.setAttribute('data-template', st.template);
+    postcardSetSwitch('postcardShowYear', !!st.baseYear);
+    postcardSetSwitch('postcardShowLoc', false);
+    postcardSetInputsDisabled(false);
+    postcardShowLivePreview(a);
+    postcardUpdatePreviewMeta();
+    postcardUpdateCount();
+    if (!postcardBridgeReady()) postcardSetMsg('当前版本暂不支持生成明信片，请更新后再试', 'err');
+    if (sheetCtl.postcard) sheetCtl.postcard.open();
+    else { sheet.classList.remove('hidden'); syncBack(); }
+    postcardLayoutPreview();
+    postcardFitPreview();
+    if (window.requestAnimationFrame) window.requestAnimationFrame(function () {
+      if (S.postcard && S.postcard.open) { postcardLayoutPreview(); postcardFitPreview(); }
+    });
+  }
+  function postcardCancelActive() {
+    var st = S.postcard;
+    if (!st) return;
+    var wasOpen = !!st.open || sheetVisible('postcardSheet');
+    var token = st.token;
+    var cancelNative = wasOpen && !st.shared && !st.sharing;
+    st.open = false;
+    st.seq++;
+    st.busy = false; st.sharing = false; st.shared = false;
+    st.phase = 'form'; st.token = 0; st.reqId = ''; st.shareReqId = '';
+    if (cancelNative && window.bridge && typeof window.bridge.postcardCancel === 'function') {
+      try { window.bridge.postcardCancel(token || 0); } catch (e) {}
+    }
+  }
+  function postcardCloseNow() {
+    var st = S.postcard;
+    if (!st) return;
+    if (st.sharing) return;
+    postcardCancelActive();
+    var sheet = $('postcardSheet');
+    if (sheet) { sheet.classList.add('hidden'); sheet.classList.remove('closing'); }
+    postcardResetUi();
+    syncBack();
+  }
+  function postcardFinishAfterSheetClosed() {
+    postcardCancelActive();
+    postcardResetUi();
+    syncBack();
+  }
+  function requestClosePostcard() {
+    if (!S.postcard || !S.postcard.open) return;
+    if (S.postcard.sharing) return;
+    postcardCloseNow();
+  }
+  function postcardGenerate() {
+    var st = S.postcard;
+    if (!st || !st.open || st.busy || st.phase !== 'form') return;
+    if (!postcardBridgeReady()) { postcardSetMsg('当前版本暂不支持生成明信片，请更新后再试', 'err'); postcardUpdateCount(); return; }
+    var input = $('postcardCaption');
+    var caption = input ? input.value : '';
+    if (postcardCodePoints(caption) > 60) {
+      postcardSetMsg('文案最多 60 字，请精简后再生成', 'err');
+      postcardUpdateCount();
+      return;
+    }
+    if (!postcardStillCurrent()) {
+      postcardSetMsg('照片已变化，请返回相册后重新打开', 'err');
+      postcardUpdateCount();
+      return;
+    }
+    st.seq++;
+    st.reqId = 'pc_' + st.seq + '_' + st.viewId;
+    st.busy = true; st.phase = 'busy';
+    st.shared = false; st.token = 0;
+    postcardSetInputsDisabled(true);
+    var gen = $('postcardGenerateBtn');
+    if (gen) { gen.disabled = true; gen.textContent = '生成中…'; }
+    postcardSetMsg('正在生成明信片…', '');
+    var payload = {
+      template: st.template,
+      caption: caption,
+      year: st.baseYear,
+      showYear: postcardSwitchOn('postcardShowYear'),
+      fullDate: st.baseDate,
+      sourceLabel: st.sourceLabel,
+      city: st.baseCity,
+      showLocation: postcardSwitchOn('postcardShowLoc'),
+      time: st.baseTime
+    };
+    try {
+      window.bridge.postcardPrepare(st.assetId, JSON.stringify(payload), st.reqId, st.viewId);
+    } catch (e) {
+      st.busy = false; st.phase = 'form';
+      try { if (window.bridge && typeof window.bridge.postcardCancel === 'function') window.bridge.postcardCancel(0); } catch (e2) {}
+      if (gen) { gen.disabled = false; gen.textContent = '生成预览'; }
+      postcardSetInputsDisabled(false);
+      postcardSetMsg('暂时无法生成明信片，请重试', 'err');
+    }
+  }
+  function postcardShare() {
+    var st = S.postcard;
+    if (!st || !st.open || st.phase !== 'preview' || st.busy || st.sharing || st.shared) return;
+    if (!st.token || !postcardStillCurrent()) {
+      postcardSetMsg('照片已变化，请关闭后重新打开', 'err');
+      return;
+    }
+    st.seq++;
+    st.shareReqId = 'pcs_' + st.seq + '_' + st.viewId;
+    st.sharing = true; st.busy = true;
+    var btn = $('postcardShareBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '正在打开…'; }
+    postcardSetMsg('正在打开系统分享面板…', '');
+    try {
+      window.bridge.postcardShare(st.token, st.shareReqId, st.viewId);
+    } catch (e) {
+      st.sharing = false; st.busy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '分享明信片'; }
+      postcardSetMsg('暂时无法打开系统分享，请重试', 'err');
+    }
+  }
+  window.onPostcardResult = function (raw) {
+    var res = raw;
+    if (typeof res === 'string') { try { res = JSON.parse(res); } catch (e) { return; } }
+    var st = S.postcard;
+    if (!st || !st.open || !res) return;
+    if (Number(res.pageGen) !== Number(st.viewId)) return;
+    if (res.callbackId === st.shareReqId) {
+      var sb = $('postcardShareBtn');
+      st.shareReqId = '';
+      st.sharing = false; st.busy = false;
+      if (res.ok) {
+        st.shared = true; st.phase = 'shared';
+        if (sb) { sb.disabled = true; sb.textContent = '已打开分享'; }
+        postcardSetMsg('已打开系统分享面板。仅分享这张成图，不含位置与 EXIF。', 'ok');
+      } else {
+        if (res.code === 'stale') st.token = 0;
+        if (sb) { sb.disabled = (res.code === 'stale'); sb.textContent = '分享明信片'; }
+        postcardSetMsg(res.message || '暂时无法打开系统分享，请重试', 'err');
+      }
+      return;
+    }
+    if (res.callbackId !== st.reqId) return;
+    st.busy = false;
+    var gen = $('postcardGenerateBtn');
+    if (res.ok) {
+      if (Number(res.assetId) !== Number(st.assetId) || !(Number(res.token) > 0) || !postcardStillCurrent()) {
+        if (Number(res.token) > 0 && window.bridge && typeof window.bridge.postcardCancel === 'function') {
+          try { window.bridge.postcardCancel(Number(res.token)); } catch (e) {}
+        }
+        st.phase = 'form'; st.token = 0;
+        if (gen) { gen.disabled = false; gen.textContent = '生成预览'; }
+        postcardSetInputsDisabled(false);
+        postcardSetMsg('照片已变化，请关闭后返回相册重试', 'err');
+        postcardUpdateCount();
+        return;
+      }
+      st.token = Number(res.token);
+      st.phase = 'preview';
+      var img = $('postcardImg');
+      if (img) { img.src = res.url; img.classList.remove('hidden'); }
+      var pcv = $('postcardCanvas');
+      if (pcv) pcv.classList.add('hidden');
+      st.generatedW = Number(res.width) > 0 ? Number(res.width) : 1080;
+      st.generatedH = Number(res.height) > 0 ? Number(res.height) : 1440;
+      postcardFitGenerated(st.generatedW, st.generatedH);
+      var ph = $('postcardPlaceholder');
+      if (ph) ph.classList.add('hidden');
+      var form = $('postcardForm');
+      if (form) form.classList.add('hidden');
+      var after = $('postcardAfter');
+      if (after) after.classList.remove('hidden');
+      postcardSetMsg('明信片已生成，仅保存在本机临时目录。', 'ok');
+      var share = $('postcardShareBtn');
+      if (share) { share.disabled = false; share.textContent = '分享明信片'; }
+    } else {
+      st.phase = 'form';
+      if (res.code === 'text_too_long') postcardSetMsg('文案最多 60 字，请精简后再生成', 'err');
+      else postcardSetMsg(res.message || '明信片生成失败，请重试', 'err');
+      if (gen) { gen.disabled = false; gen.textContent = '生成预览'; }
+      postcardSetInputsDisabled(false);
+      postcardUpdateCount();
+    }
+  };
+
   window.onAppResume = function () {
+    invalidatePurgeConfirm();
+    invalidateTrashConfirm();
     applyKeepAwake();
     try {
       var p = getPermState();
@@ -7035,6 +9149,12 @@ function cardThumbUrl(a) {
     } catch (e) {}
   };
   window.onAppPause = function () {
+    cancelDeckSwipe();
+    if (S.memory && S.memory.drag) cancelMemoryDrag();
+    if (S.postcard && S.postcard.open && !S.postcard.sharing) postcardCloseNow();
+    if (S.sliderDrag && typeof sliderCancelDrag === 'function') sliderCancelDrag();
+    invalidatePurgeConfirm();
+    invalidateTrashConfirm();
     try { if (window.bridge && window.bridge.setKeepAwake) window.bridge.setKeepAwake(false); } catch (e) {}
   };
 
@@ -7063,7 +9183,6 @@ function cardThumbUrl(a) {
         for (var h = S.history.length - 1; h >= 0; h--) if (S.history[h] && S.history[h].id === id) S.history.splice(h, 1);
       }
       if (S.bp && S.bp.currentId && ids.indexOf(S.bp.currentId) >= 0) { /* keep position; it will advance */ }
-      S.history = [];
       if (!saveState()) {
         toast('已归档，但本地记录未保存，正在重新读取相册…');
         ensureLoaded({ force: true });
@@ -7230,37 +9349,56 @@ function cardThumbUrl(a) {
     var items = d.items || [];
     var total = (typeof d.total === 'number') ? d.total : items.length;
     var totalSize = Number(d.totalSize) || 0;
+    var batchTk = (typeof d.batchTk === 'string' && /^[0-9a-f]{32}$/.test(d.batchTk)) ? d.batchTk : '';
+    var eligible = 0, eligibleSize = 0;
+    for (var bi = 0; bi < items.length; bi++) {
+      var bri = items[bi] || {};
+      if (typeof bri.tk === 'string' && /^[0-9a-f]{32}$/.test(bri.tk)) { eligible++; eligibleSize += Number(bri.s) || 0; }
+    }
+    var canBatch = !!batchTk && eligible > 0 && Number(d.batchCount) === eligible;
     var h = '<div class="st-card"><div class="st-total"><span>系统允许本应用看到的已回收媒体</span><b>' + fmtNum(total) + ' 项</b></div>';
     h += '<div class="st-sub">合计 ' + fmtSize(totalSize) + ' · 仍在系统回收站中占用存储</div>';
     if (d.warning) h += '<div class="st-warn">' + esc(d.warning) + '</div>';
     h += '<div class="st-actions"><button class="btn primary" data-sys-restore-all="1"' + (st.busy || S.busy || !items.length ? ' disabled' : '') + '>全部恢复' + (items.length ? '（' + fmtNum(total) + ' 项）' : '') + '</button>' +
       '<button class="btn" data-sys-refresh="1"' + (st.loading ? ' disabled' : '') + '>' + (st.loading ? '读取中…' : '重新读取') + '</button></div></div>';
+    if (canBatch) {
+      h += '<div class="st-card"><div class="st-sub">可彻底删除 ' + fmtNum(eligible) + ' 项 · 合计 ' + fmtSize(eligibleSize) + '（不会进入最近删除，不可恢复）</div>' +
+        '<div class="st-actions"><button class="btn danger" data-sys-purge-all="1"' + (st.busy || S.busy ? ' disabled' : '') + '>一键彻底删除（' + fmtNum(eligible) + ' 项）</button></div></div>';
+    }
     h += sysRestoreReportHtml();
-    if (d.note) h += '<div class="sx-note">' + esc(d.note) + '</div>';
-    if (!items.length) {
-      h += '<div class="st-warn">系统当前没有向本应用返回已回收媒体。这不等于系统回收站为空：其他应用、系统相册或“最近删除”中的项目可能对这里不可见。</div>';
-    } else {
+    if (st.helpOpen) { try { if (localStorage.getItem(LS_SYSTRASH_HELP) !== '1') localStorage.setItem(LS_SYSTRASH_HELP, '1'); } catch (e) {} }
+    var helpNote = d.note || '这里只列出系统媒体库允许本应用看到的已回收媒体（可能包括本应用提交的项，也可能不包含其他应用或系统相册放入回收站的内容）。回收站中的项目仍占用存储空间。';
+    h += '<div class="st-help"><button class="st-help-btn" type="button" data-sys-help-toggle="1" aria-expanded="' + (st.helpOpen ? 'true' : 'false') + '"><span>回收站说明</span><span class="st-help-state">' + (st.helpOpen ? '收起' : '展开') + '</span></button>';
+    if (st.helpOpen) {
+      h += '<div class="st-help-body"><p>' + esc(helpNote) + '</p>' +
+        '<p>' + (items.length ? '' : '当前没有显示项目，也不等于系统回收站为空：') + '其他应用、系统相册或“最近删除”中的项目可能对这里不可见；权限或厂商限制下也可能读不到。恢复和彻底删除需要系统确认，可能失败或状态未知，结果以上方核对为准。</p></div>';
+    }
+    h += '</div>';
+    if (items.length) {
       h += '<div class="st-list">';
       var limit = Math.min(items.length, st.shown || 40);
       for (var i = 0; i < limit; i++) {
         var it = items[i] || {};
         var nm = it.n || ('媒体 #' + (it.rawId != null ? it.rawId : it.uid));
         var owner = it.owner ? (d.package && it.owner === d.package ? '由本应用移入' : '归属 ' + it.owner) : '归属未知';
+        var tk = (typeof it.tk === 'string' && /^[0-9a-f]{32}$/.test(it.tk)) ? it.tk : '';
         h += '<div class="st-item"><div class="st-thumb"><img draggable="false" loading="lazy" src="' + tileThumbUrl({ id: it.uid, t: it.t }) + '" alt=""></div>' +
           '<div class="st-main"><b>' + esc(nm) + '</b>' +
           '<small>' + fmtSize(it.s || 0) + (it.p ? ' · ' + esc(it.p) : '') + '</small>' +
           '<small>' + (it.d ? esc(fullDate(it.d)) + ' · ' : '') + esc(owner) + '</small>' +
           '<small>系统到期：' + esc(fmtExpireStr(it.expires)) + '</small>' +
           '<small class="st-state">仍在回收站 · 占用存储</small></div>' +
-          '<button class="btn small" data-sys-restore="' + it.uid + '"' + (st.busy || S.busy ? ' disabled' : '') + '>恢复</button></div>';
+          '<div class="st-ops"><button class="btn small" data-sys-restore="' + it.uid + '"' + (st.busy || S.busy ? ' disabled' : '') + '>恢复</button>' +
+          (tk ? '<button class="btn small danger" data-sys-purge="' + tk + '"' + (st.busy || S.busy ? ' disabled' : '') + '>彻底删除</button>' : '') +
+          '</div></div>';
       }
       h += '</div>';
       if (items.length > limit) h += '<button class="btn block st-more" data-sys-more="1">显示更多（还有 ' + fmtNum(items.length - limit) + ' 项）</button>';
     }
-    h += '<div class="sx-note">这里只列出系统允许本应用看到的已回收媒体，可能不含其他应用或系统相册放入的项目，权限或厂商限制下也可能读不到。恢复需要系统确认，可能失败或状态未知，结果以上方核对为准。</div>';
     box.innerHTML = h;
   }
   function loadSysTrash() {
+    invalidatePurgeConfirm();
     if (S.sysTrash.loading) return;
     S.sysTrash.loading = true;
     S.sysTrash.error = '';
@@ -7282,6 +9420,9 @@ function cardThumbUrl(a) {
     }, 30);
   }
   function openSysTrash() {
+    var seen = false;
+    try { seen = localStorage.getItem(LS_SYSTRASH_HELP) === '1'; } catch (e) {}
+    S.sysTrash.helpOpen = !seen;
     showScreen('sysTrash');
     loadSysTrash();
   }
@@ -7294,12 +9435,63 @@ function cardThumbUrl(a) {
     try { window.bridge.restoreTrash(JSON.stringify(ids)); }
     catch (e) { S.busy = false; S.sysTrash.busy = false; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
   }
+  function doPurgeSys(tk) {
+    if (S.busy || S.sysTrash.busy) return;
+    if (!window.bridge || !window.bridge.deleteTrash) { toast('当前版本不支持彻底删除'); return; }
+    S.busy = true; S.sysTrash.busy = true;
+    S.sysTrash.pendingTk = tk;
+    busyShow('等待系统确认…');
+    if (S.screen === 'sysTrash') renderSysTrash();
+    try { window.bridge.deleteTrash(tk); }
+    catch (e) { S.busy = false; S.sysTrash.busy = false; S.sysTrash.pendingTk = ''; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
+  }
+  function doPurgeSysAll(tk) {
+    if (S.busy || S.sysTrash.busy) return;
+    if (!window.bridge || !window.bridge.deleteTrashBatch) { toast('当前版本不支持一键彻底删除'); return; }
+    S.busy = true; S.sysTrash.busy = true;
+    S.sysTrash.pendingBatchTk = tk;
+    busyShow('等待系统确认…');
+    if (S.screen === 'sysTrash') renderSysTrash();
+    try { window.bridge.deleteTrashBatch(tk); }
+    catch (e) { S.busy = false; S.sysTrash.busy = false; S.sysTrash.pendingBatchTk = ''; busyHide(); if (S.screen === 'sysTrash') renderSysTrash(); toast('调用失败'); }
+  }
   function onSysTrashClick(e) {
-    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more]') : null;
+    var t = e.target.closest ? e.target.closest('[data-sys-restore],[data-sys-restore-all],[data-sys-refresh],[data-sys-more],[data-sys-purge],[data-sys-purge-all],[data-sys-help-toggle]') : null;
     if (!t) return;
+    if (t.hasAttribute('data-sys-help-toggle')) {
+      S.sysTrash.helpOpen = !S.sysTrash.helpOpen;
+      if (S.screen === 'sysTrash') renderSysTrash();
+      return;
+    }
     if (t.hasAttribute('data-sys-more')) { S.sysTrash.shown = (S.sysTrash.shown || 40) + 60; renderSysTrash(); return; }
     if (t.hasAttribute('data-sys-refresh')) { loadSysTrash(); return; }
     if (S.busy || S.sysTrash.busy) return;
+    if (t.hasAttribute('data-sys-purge-all')) {
+      var d = S.sysTrash.data || {};
+      var btk = (typeof d.batchTk === 'string' && /^[0-9a-f]{32}$/.test(d.batchTk)) ? d.batchTk : '';
+      var blist = d.items || [];
+      var bcount = 0, bsize = 0, skipped = 0;
+      for (var k = 0; k < blist.length; k++) {
+        var bi = blist[k] || {};
+        if (typeof bi.tk === 'string' && /^[0-9a-f]{32}$/.test(bi.tk)) { bcount++; bsize += Number(bi.s) || 0; } else skipped++;
+      }
+      if (!btk || !bcount || Number(d.batchCount) !== bcount) { toast('列表已更新，请重新读取后再试'); loadSysTrash(); return; }
+      if (!window.bridge || !window.bridge.deleteTrashBatch) { toast('当前版本不支持一键彻底删除'); return; }
+      var bmsg = '将彻底删除当前列表里全部 ' + bcount + ' 项（合计 ' + fmtSize(bsize) + '，包括尚未展开显示的项目）。它们会从系统回收站彻底删除、不可恢复，也不会进入最近删除' +
+        (skipped ? '；另有 ' + skipped + ' 项身份信息不完整，不会处理' : '') + '。接下来还会由系统统一确认一次。';
+      confirmBox('一键彻底删除 ' + bcount + ' 项？', bmsg, '全部彻底删除', function () { doPurgeSysAll(btk); }, 'purge');
+      return;
+    }
+    if (t.hasAttribute('data-sys-purge')) {
+      var ptk = t.getAttribute('data-sys-purge') || '';
+      var list = (S.sysTrash.data && S.sysTrash.data.items) || [];
+      var hit = null;
+      for (var j = 0; j < list.length; j++) { if (list[j] && list[j].tk === ptk) { hit = list[j]; break; } }
+      if (!hit) { toast('列表已更新，请重新读取后再试'); loadSysTrash(); return; }
+      var pnm = hit.n || ('媒体 #' + (hit.rawId != null ? hit.rawId : hit.uid));
+      confirmBox('彻底删除这一项？', '「' + pnm + '」' + fmtSize(hit.s || 0) + '。将从系统回收站彻底删除且不可恢复，也不会进入最近删除；接下来还会由系统再次确认。只处理这一项，不影响其他项目。', '继续', function () { doPurgeSys(ptk); }, 'purge');
+      return;
+    }
     var items = (S.sysTrash.data && S.sysTrash.data.items) || [];
     if (t.hasAttribute('data-sys-restore-all')) {
       if (!items.length) return;
@@ -7359,16 +9551,90 @@ function cardThumbUrl(a) {
     else if (still > 0) toast('恢复未生效，' + still + ' 项仍在系统回收站');
     else toast('未能确认恢复结果，请以系统回收站为准');
   };
+  window.onPurgeResult = function (state, tk, reportJson) {
+    if (!S.sysTrash.pendingTk || tk !== S.sysTrash.pendingTk) return;
+    S.sysTrash.pendingTk = '';
+    busyHide();
+    S.busy = false; S.sysTrash.busy = false;
+    var report = null;
+    try { report = reportJson ? JSON.parse(reportJson) : null; } catch (e) { report = null; }
+    var msg = ({
+      deleted: '系统已确认，媒体库中查不到这一项了',
+      stillTrashed: '系统已返回，但这一项仍在系统回收站，请重新读取核对',
+      exists: '系统已返回，但这一项仍在相册中，请重新读取核对',
+      cancelled: '系统未允许或已取消，未执行彻底删除',
+      blocked: (report && report.note) ? report.note : '这一项已变化或已有待确认请求，未执行彻底删除',
+      stale: '列表已更新或这项确认已失效，未执行彻底删除',
+      error: (report && report.note) ? report.note : '未能发起彻底删除请求',
+      unknown: '已收到系统返回，但无法核对当前状态，请重新读取系统回收站核对'
+    })[state] || '无法确认彻底删除结果，请重新读取系统回收站核对';
+    if (state === 'deleted') {
+      if (report && report.uid != null) {
+        var k = String(report.uid);
+        var changed = false;
+        if (S.state.trash[k]) { delete S.state.trash[k]; changed = true; }
+        if (S.state.gone[k]) { delete S.state.gone[k]; changed = true; }
+        if (changed) saveState();
+      }
+      ensureLoaded({ force: true });
+    }
+    if (S.screen === 'sysTrash') { renderSysTrash(); loadSysTrash(); }
+    toast(msg);
+  };
+  window.onPurgeBatchResult = function (state, tk, reportJson) {
+    if (!S.sysTrash.pendingBatchTk || tk !== S.sysTrash.pendingBatchTk) return;
+    S.sysTrash.pendingBatchTk = '';
+    busyHide();
+    S.busy = false; S.sysTrash.busy = false;
+    var report = null;
+    try { report = reportJson ? JSON.parse(reportJson) : null; } catch (e) { report = null; }
+    var msg = '';
+    if (state === 'completed' && report) {
+      var tot = Number(report.total) || 0, del = Number(report.deleted) || 0, still = Number(report.stillTrashed) || 0, ex = Number(report.exists) || 0, unk = Number(report.unknown) || 0;
+      if (tot > 0 && del === tot) {
+        msg = '系统已返回：' + del + ' 项在媒体库中查不到了';
+        var items = report.items || [];
+        var changed = false;
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          if (!it || it.state !== 'deleted' || it.uid == null) continue;
+          var k = String(it.uid);
+          if (S.state.trash[k]) { delete S.state.trash[k]; changed = true; }
+          if (S.state.gone[k]) { delete S.state.gone[k]; changed = true; }
+        }
+        if (changed) saveState();
+        ensureLoaded({ force: true });
+      } else {
+        msg = '系统已返回：' + del + ' 项查不到，' + still + ' 项仍在回收站，' + ex + ' 项仍在相册，' + unk + ' 项待核实';
+        if (del > 0) ensureLoaded({ force: true });
+      }
+    } else if (state === 'cancelled') {
+      msg = '系统未允许或已取消，未执行彻底删除';
+    } else if (state === 'stale') {
+      msg = '列表已更新或这次确认已失效，未执行彻底删除';
+    } else if (state === 'blocked') {
+      msg = (report && report.note) ? report.note : '列表中有项目已变化或已有待确认请求，未执行彻底删除';
+    } else if (state === 'error') {
+      msg = (report && report.note) ? report.note : '未能发起彻底删除请求';
+    } else {
+      msg = '已收到系统返回，但无法确认结果，请重新读取系统回收站核对';
+    }
+    if (S.screen === 'sysTrash') { renderSysTrash(); loadSysTrash(); }
+    toast(msg);
+  };
 
   // ---------- navigation ----------
 
   function showScreen(name, opts) {
     opts = opts || {};
+    cancelDeckSwipe();
+    if (S.memory && S.memory.drag) cancelMemoryDrag();
     var prev = S.screen;
     if (prev === name) {
       updateTabbar(); updateHeader(); syncBack(); applySystemBars(); applyKeepAwake();
       return;
     }
+    if (name === 'trash' && prev !== 'trash') retryFailedTrashLive();
     if (!opts.noPush) {
       if (name === 'home') S.navStack = [];
       else if (prev) S.navStack.push(prev);
@@ -7376,8 +9642,8 @@ function cardThumbUrl(a) {
       S.navStack = [];
     }
     S.screen = name;
-    var pages = { home: 'homeScreen', deck: 'deckScreen', trash: 'trashPage', sysTrash: 'sysTrashPage', settings: 'settingsPage', similar: 'similarPage', deep: 'deepPage', memory: 'memoryPage', color: 'colorPage', albums: 'albumsPage', stats: 'statsPage', about: 'aboutPage' };
-    var ids = ['homeScreen', 'deckScreen', 'trashPage', 'sysTrashPage', 'settingsPage', 'similarPage', 'deepPage', 'memoryPage', 'colorPage', 'albumsPage', 'statsPage', 'aboutPage'];
+    var pages = { home: 'homeScreen', deck: 'deckScreen', trash: 'trashPage', sysTrash: 'sysTrashPage', settings: 'settingsPage', similar: 'similarPage', deep: 'deepPage', memory: 'memoryPage', color: 'colorPage', albums: 'albumsPage', stats: 'statsPage', about: 'aboutPage', contact: 'contactPage' };
+    var ids = ['homeScreen', 'deckScreen', 'trashPage', 'sysTrashPage', 'settingsPage', 'similarPage', 'deepPage', 'memoryPage', 'colorPage', 'albumsPage', 'statsPage', 'aboutPage', 'contactPage'];
     var dir = (name === 'home' || name === 'albums' || name === 'trash') && prev === 'deck' ? 'left' : 'right';
     for (var i = 0; i < ids.length; i++) {
       var el = $(ids[i]);
@@ -7407,6 +9673,7 @@ function cardThumbUrl(a) {
     if (name === 'color') renderColorPage();
     if (name === 'stats') renderStats();
     if (name === 'about') renderAbout();
+    if (name === 'contact') renderContact();
     updateTabbar();
     updateHeader();
     syncBack();
@@ -7418,6 +9685,7 @@ function cardThumbUrl(a) {
     var target;
     if (S.screen === 'stats') target = S.statsFrom === 'settings' ? 'settings' : 'home';
     else if (S.screen === 'about') target = 'settings';
+    else if (S.screen === 'contact') target = S.contactFrom === 'about' ? 'about' : 'settings';
     else target = S.navStack.length ? S.navStack.pop() : 'home';
     if (S.navStack.length && S.navStack[S.navStack.length - 1] === target) S.navStack.pop();
     if (!target || target === S.screen) target = 'home';
@@ -7427,14 +9695,19 @@ function cardThumbUrl(a) {
     var overlay = !$('preview').classList.contains('hidden') ||
       sheetVisible('albumSheet') || sheetVisible('monthSheet') || sheetVisible('filterSheet') ||
       sheetVisible('infoSheet') || sheetVisible('themeSheet') || sheetVisible('orderSheet') ||
-      sheetVisible('locSheet') || sheetVisible('textSheet') ||
-      !$('confirm').classList.contains('hidden');
+      sheetVisible('locSheet') || sheetVisible('textSheet') || sheetVisible('storySheet') ||
+      sheetVisible('postcardSheet') || (S.postcard && S.postcard.open) ||
+      !$('confirm').classList.contains('hidden') ||
+      !$('updateDialog').classList.contains('hidden');
     var need = overlay || S.screen !== 'home';
     try { window.bridge.setBackIntercept(!!need); } catch (e) {}
   }
   window.handleBack = function () {
     if (window.bridge && window.bridge.closeVideoIfOpen && window.bridge.closeVideoIfOpen()) return;
+    if (!$('updateDialog').classList.contains('hidden')) { closeUpdateDialog(); return; }
     if (!$('confirm').classList.contains('hidden')) { closeConfirm(); return; }
+    if (sheetVisible('storySheet')) { requestCloseStory(); return; }
+    if (sheetVisible('postcardSheet') || (S.postcard && S.postcard.open)) { requestClosePostcard(); return; }
     if (!$('preview').classList.contains('hidden')) { closePreview(); return; }
     if (sheetVisible('albumSheet')) { closeAlbumSheet(); return; }
     if (sheetVisible('monthSheet')) { closeMonthSheet(); return; }
@@ -7510,8 +9783,17 @@ function cardThumbUrl(a) {
     el = $('randomMonthBtn'); if (el) el.addEventListener('click', function () { haptic(6); randomStartMonth(); });
     el = $('scopeCount'); if (el) el.addEventListener('click', openRangeInfo);
     el = $('deckPosTrack'); if (el) bindSlider(el);
-    window.addEventListener('blur', function () { if (S.sliderDrag) sliderCancelDrag(); });
-    document.addEventListener('visibilitychange', function () { if (document.hidden && S.sliderDrag) sliderCancelDrag(); });
+    window.addEventListener('blur', function () {
+      if (S.sliderDrag) sliderCancelDrag();
+      if (S.memory && S.memory.drag) cancelMemoryDrag();
+      cancelDeckSwipe();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) return;
+      if (S.sliderDrag) sliderCancelDrag();
+      if (S.memory && S.memory.drag) cancelMemoryDrag();
+      cancelDeckSwipe();
+    });
     el = $('actionTrash'); if (el) el.addEventListener('click', function () { deckAction('trash'); });
     el = $('actionArchive'); if (el) el.addEventListener('click', function () { deckAction('archive'); });
     el = $('actionKeep'); if (el) el.addEventListener('click', function () { deckAction('keep'); });
@@ -7536,6 +9818,8 @@ function cardThumbUrl(a) {
     el = $('memoryContent'); if (el) el.addEventListener('click', onMemoryClick);
     el = $('settingsContent'); if (el) el.addEventListener('click', onSettingsClick);
     el = $('aboutContent'); if (el) el.addEventListener('click', onAboutClick);
+    el = $('contactBack'); if (el) el.addEventListener('click', goBack);
+    el = $('contactContent'); if (el) el.addEventListener('click', onContactClick);
     el = $('deepBack'); if (el) el.addEventListener('click', goBack);
     el = $('deepSettingsBtn'); if (el) el.addEventListener('click', openDeepSettings);
     el = $('deepContent'); if (el) {
@@ -7582,15 +9866,51 @@ function cardThumbUrl(a) {
     }
     el = $('pvLive'); if (el) el.addEventListener('click', function () {
       var a = S.previewAsset;
-      if (!a || a.t === 'v' || !isLiveAsset(a) || !validAccessible(a) || S.busy) return;
+      if (!a || a.t === 'v' || !livePlayable(a) || !validAccessible(a) || S.busy) return;
       try { haptic(8); } catch (e) {}
       playLiveOnce(true);
     });
     el = $('pvActions'); if (el) el.addEventListener('click', onPreviewAction);
+    el = $('storyCloseBtn'); if (el) el.addEventListener('click', requestCloseStory);
+    el = $('storyCancelBtn'); if (el) el.addEventListener('click', requestCloseStory);
+    el = $('postcardCloseBtn'); if (el) el.addEventListener('click', requestClosePostcard);
+    el = $('postcardCancelBtn'); if (el) el.addEventListener('click', requestClosePostcard);
+    el = $('postcardCloseAfterBtn'); if (el) el.addEventListener('click', requestClosePostcard);
+    el = $('postcardGenerateBtn'); if (el) el.addEventListener('click', postcardGenerate);
+    el = $('postcardShareBtn'); if (el) el.addEventListener('click', postcardShare);
+    el = $('postcardCaption'); if (el) el.addEventListener('input', postcardUpdateCount);
+    el = $('postcardShowYear'); if (el) el.addEventListener('click', function () { postcardToggleSwitch('postcardShowYear'); });
+    el = $('postcardShowLoc'); if (el) el.addEventListener('click', function () { postcardToggleSwitch('postcardShowLoc'); });
+    el = $('postcardPreviewPhoto');
+    if (el) {
+      el.addEventListener('load', function () {
+        if (S.postcard && S.postcard.open && S.postcard.phase === 'form') {
+          var cv = $('postcardCanvas');
+          if (cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
+        }
+      });
+      el.addEventListener('error', postcardPreviewFailed);
+    }
+    window.addEventListener('resize', postcardRefit);
+    window.addEventListener('orientationchange', function () { setTimeout(postcardRefit, 80); });
+    el = $('storySaveBtn'); if (el) el.addEventListener('click', saveStory);
+    el = $('storyDeleteBtn'); if (el) el.addEventListener('click', askDeleteStory);
+    el = $('storyInput'); if (el) el.addEventListener('input', updateStoryDirty);
+    el = $('infoBody'); if (el) el.addEventListener('click', function (e) {
+      var sb = e.target.closest('[data-info-story]');
+      if (!sb) return;
+      var ia = S.infoTarget;
+      if (!ia || String(ia.id) !== String(sb.getAttribute('data-info-story'))) return;
+      closeInfoSheet();
+      openStoryEditor(ia);
+    });
     el = $('albumQuick'); if (el) el.addEventListener('click', onAlbumPick);
     el = $('albumList'); if (el) el.addEventListener('click', onAlbumPick);
     el = $('albumNewBtn'); if (el) el.addEventListener('click', onAlbumNew);
-    el = $('albumSearch'); if (el) el.addEventListener('input', function () { S.albumSearch = el.value; renderAlbumList(); });
+(function () {
+      var searchEl = $('albumSearch');
+      if (searchEl) searchEl.addEventListener('input', function () { S.albumSearch = searchEl.value; renderAlbumList(); });
+    })();
     el = $('monthList'); if (el) el.addEventListener('click', onMonthPick);
     el = $('monthClose'); if (el) el.addEventListener('click', closeMonthSheet);
     el = $('filterBody'); if (el) el.addEventListener('click', onFilterClick);
@@ -7606,6 +9926,8 @@ function cardThumbUrl(a) {
     el = $('textSheet'); if (el) el.addEventListener('click', onTextSheetClick);
     el = $('confirmCancel'); if (el) el.addEventListener('click', closeConfirm);
     el = $('confirmOk'); if (el) el.addEventListener('click', onConfirmOk);
+    el = $('udDownload'); if (el) el.addEventListener('click', onUpdateDialogDownload);
+    el = $('udLater'); if (el) el.addEventListener('click', closeUpdateDialog);
     el = $('cardLayer'); if (el) el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     // generic backdrops
     var backdrops = document.querySelectorAll('[data-close]');
@@ -7615,7 +9937,8 @@ function cardThumbUrl(a) {
         var fn = which === 'album' ? closeAlbumSheet : which === 'month' ? closeMonthSheet
           : which === 'filter' ? closeFilterSheet : which === 'info' ? closeInfoSheet
           : which === 'theme' ? closeThemeSheet : which === 'order' ? closeOrderSheet
-          : which === 'loc' ? closeLocSheet : which === 'text' ? closeTextSheet : null;
+          : which === 'loc' ? closeLocSheet : which === 'text' ? closeTextSheet
+          : which === 'story' ? requestCloseStory : which === 'postcard' ? requestClosePostcard : null;
         if (fn) bd.addEventListener('click', fn);
       })(backdrops[i]);
     }
@@ -7666,6 +9989,9 @@ function cardThumbUrl(a) {
     updateTabbar();
     updateHeader();
     syncBack();
+    if (window.bridge && typeof window.bridge.checkUpdate === 'function') {
+      autoUpdateTimer = setTimeout(maybeAutoCheckUpdate, 2500);
+    }
   }
 
 
@@ -7734,7 +10060,7 @@ function cardThumbUrl(a) {
     var out = [], arr = S.assets || [];
     for (var i = 0; i < arr.length; i++) {
       var a = arr[i];
-      if (!a || !validAccessible(a) || S.state.trash[a.id]) continue;
+      if (!a || !validAccessible(a) || S.state.trash[a.id] || isCompanionVideo(a)) continue;
       out.push(a);
     }
     return out;
@@ -7750,6 +10076,7 @@ function cardThumbUrl(a) {
   }
   function deepProtectionRank(a) {
     if (!a) return 0;
+    if (isCompanionVideo(a)) return 6;
     if (S.state.protect && S.state.protect[a.id]) return 6;
     if (a.fav) return 5;
     if (S.state.keep && S.state.keep[a.id]) return 4;
@@ -7764,6 +10091,7 @@ function cardThumbUrl(a) {
     return 0;
   }
   function deepProtectReason(a) {
+    if (isCompanionVideo(a)) return '实况附片（随主图保护）';
     var r = deepProtectionRank(a);
     if (r === 6) return '已手动保护';
     if (r === 5) return '已收藏';
@@ -8187,7 +10515,7 @@ function cardThumbUrl(a) {
     var active = [];
     for (var i = 0; i < rawMembers.length; i++) {
       var id = Number(rawMembers[i]), a = S.byId[id];
-      if (!a || !validAccessible(a) || S.state.trash[id]) continue;
+      if (!a || !validAccessible(a) || S.state.trash[id] || isCompanionVideo(a)) continue;
       if (active.indexOf(id) < 0) active.push(id);
     }
     if (active.length < 2) return null;
@@ -8337,6 +10665,7 @@ function cardThumbUrl(a) {
     var sens = S.prefs.deepSens || 'standard';
     for (var i = 0; i < scope.length; i++) {
       var a = scope[i];
+      if (isCompanionVideo(a)) continue;
       if ((a.s || 0) >= DEEP_LARGE) large.push(a);
       if (a.t === 'v') {
         var rec = deepIsRecordingVideo(a);
@@ -8908,12 +11237,12 @@ function cardThumbUrl(a) {
     var recent = +S.prefs.recentDays || 0;
     var dirs = S.prefs.protectedDirs || [];
     // sensitivity
-    var html = '<div class="deep-set-card"><div class="deep-set-title">低质量识别</div><div class="deep-set-desc">灵敏度越高，候选越多，也更容易误判。夜景、逆光、艺术虚化建议人工复核。</div>' +
+    var html = '<div class="deep-set-title">低质量识别</div><div class="deep-set-card"><div class="deep-set-desc">灵敏度越高，候选越多，也更容易误判。夜景、逆光、艺术虚化建议人工复核。</div>' +
       '<div class="deep-set-label">灵敏度</div><div class="deep-chips">' +
       deepLowerChip('保守', 'low', null, sens === 'low', 'set-sens', '') +
       deepLowerChip('标准', 'standard', null, sens === 'standard', 'set-sens', '') +
       deepLowerChip('灵敏', 'high', null, sens === 'high', 'set-sens', '') +
-      '</div>';
+      '</div><div class="deep-switch-list">';
     var swRows = [
       ['blur', '模糊', '清晰度低、画面发虚'],
       ['dark', '过暗', '整体亮度偏低'],
@@ -8925,9 +11254,9 @@ function cardThumbUrl(a) {
       html += '<div class="deep-switch-row"><div><b>' + sw[1] + '</b><small>' + sw[2] + '</small></div>' +
         '<button type="button" class="switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + sw[1] + '" data-deep-action="toggle-cat" data-cat="' + sw[0] + '"><i></i></button></div>';
     }
-    html += '</div>';
+    html += '</div></div>';
     // protection
-    html += '<div class="deep-set-card"><div class="deep-set-title">保护规则</div><div class="deep-set-desc">收藏、已保留、已归档、近期原片、手动保护和受保护目录不会进入建议，也不能被选择。可在此调整目录和近期范围，或在条目上取消手动保护。</div>' +
+    html += '<div class="deep-set-title">保护规则</div><div class="deep-set-card"><div class="deep-set-desc">收藏、已保留、已归档、近期原片、手动保护和受保护目录不会进入建议，也不能被选择。可在此调整目录和近期范围，或在条目上取消手动保护。</div>' +
       '<div class="deep-set-label">近期原片</div><div class="deep-chips">' +
       deepLowerChip('不保护', '0', null, recent === 0, 'set-recent', '') +
       deepLowerChip('7 天内', '7', null, recent === 7, 'set-recent', '') +
@@ -8950,7 +11279,7 @@ function cardThumbUrl(a) {
     } else html += '<div class="deep-tools-note">没有可用相册目录</div>';
     html += '</div>';
     // scan + notes
-    html += '<div class="deep-set-card"><div class="deep-set-title">扫描与缓存</div><div class="deep-set-desc">扫描只在本机计算；分类可能重叠，预计空间按文件去重。大文件不会自动选中。</div>' +
+    html += '<div class="deep-set-title">扫描与缓存</div><div class="deep-set-card"><div class="deep-set-desc">扫描只在本机计算；分类可能重叠，预计空间按文件去重。大文件不会自动选中。</div>' +
       '<div class="deep-tools"><span class="deep-tools-note">' + (S.deep.ready ? '已建立本机索引' : '尚未完成扫描') + '</span><button type="button" class="btn small' + (S.deep.status === 'scanning' ? ' off' : '') + '" data-deep-action="scan" data-force="1"' + (S.deep.status === 'scanning' ? ' disabled' : '') + '>重新扫描</button></div>' +
       '<div class="deep-note left">深度清理只写入应用待删箱；真正删除需要另行确认。</div></div>';
     return html;
@@ -9047,6 +11376,7 @@ function cardThumbUrl(a) {
     if (S.state.trash[id]) return '已在待删箱';
     if (S.state.keep[id]) return '已保留';
     if (S.state.filed[id]) return '已归档';
+    if (liveInfoUncertain(a)) return '实况信息确认中';
     var pr = deepProtectReason(a);
     if (pr) return pr;
     if (deepIsKeepLocked(key, id)) return '推荐保留';
@@ -9150,6 +11480,7 @@ function cardThumbUrl(a) {
     var a = S.byId[id];
     var cur = validAccessible(a);
     if (!cur) { toast('这项内容已不可访问'); return; }
+    if (!S.state.protect || typeof S.state.protect !== 'object') S.state.protect = {};
     var was = !!(S.state.protect && S.state.protect[id]);
     if (was) delete S.state.protect[id]; else S.state.protect[id] = true;
     if (!saveState()) {

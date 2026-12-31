@@ -8,12 +8,15 @@ import android.content.ContentUris;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentValues;
+import android.content.ClipboardManager;
  import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.pm.Signature;
 import android.content.DialogInterface;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -73,6 +76,14 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import com.self.albumclean.postcard.PostcardException;
+import com.self.albumclean.postcard.PostcardFiles;
+import com.self.albumclean.postcard.PostcardJobGuard;
+import com.self.albumclean.postcard.PostcardPhotos;
+import com.self.albumclean.postcard.PostcardRenderer;
+import com.self.albumclean.postcard.PostcardSharer;
+import com.self.albumclean.postcard.PostcardSpec;
+import com.self.albumclean.postcard.PostcardTemplate;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -90,7 +101,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -98,7 +111,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +129,12 @@ public class MainActivity extends Activity {
     private static final int REQ_MOVE = 1003;
     private static final int REQ_LOC_PERM = 1004;
     private static final int REQ_RESTORE = 1005;
+    private static final int REQ_PURGE = 1006;
+    private static final int REQ_PURGE_BATCH = 1007;
+    private static final int REQ_INSTALL_PERM = 1008;
+    private static final String UPDATE_RELEASES_API = "https://api.github.com/repos/woodennelly-pixel/album-cleaner/releases?per_page=10";
+    private static final String UPDATE_DOWNLOAD_PREFIX = "https://github.com/woodennelly-pixel/album-cleaner/releases/download/";
+    private static final String UPDATE_APK_MIME = "application/vnd.android.package-archive";
 
     private WebView webView;
     private volatile Dialog videoDialog;
@@ -124,6 +150,10 @@ public class MainActivity extends Activity {
     private final Map<Long, Long> idToDur = new ConcurrentHashMap<>();
     private final Map<Long, String> idToVol = new ConcurrentHashMap<>();
     private final Map<Long, Long> idToDate = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToTaken = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToModSec = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToAddedGen = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToModGen = new ConcurrentHashMap<>();
     private final Map<Long, Integer> idToW = new ConcurrentHashMap<>();
     private final Map<Long, Integer> idToH = new ConcurrentHashMap<>();
     private final Map<Long, Boolean> idToFav = new ConcurrentHashMap<>();
@@ -132,14 +162,48 @@ public class MainActivity extends Activity {
     private final Map<Long, Long> liveImageByVideo = new ConcurrentHashMap<>();
     // 实况照片（Motion Photo）：uid -> "offset:length"，非实况记为空串；提取出的 MP4 缓存文件
     private final Map<Long, String> liveMeta = new ConcurrentHashMap<>();
+    private final Map<Long, Boolean> liveHeadOk = new ConcurrentHashMap<>();
     private final Map<Long, File> liveFiles = new ConcurrentHashMap<>();
     private final Map<Long, String> liveDbg = new ConcurrentHashMap<>();
     private final Object liveLock = new Object();
+    // 已确认独立实况对的展示提示缓存；所有缓存读写都串行在这个工作线程。
+    private final ExecutorService liveCacheExecutor = Executors.newSingleThreadExecutor();
+    private final Map<Long, LivePairCache.Key> liveCacheRequested = new ConcurrentHashMap<>();
+    private final Map<Long, Long> liveCacheHits = new ConcurrentHashMap<>();
+    private final Map<String, String> liveCacheVolVersions = new ConcurrentHashMap<>();
+    private volatile LivePairCache.Scan liveCacheScan = null;
+    private volatile boolean liveCacheColumnsOk = true;
+    private volatile long liveCacheIndexGen = 0L;
+    private volatile long liveCacheReadyGen = -1L;
+    private volatile long liveCacheScanGen = -1L;
+    private volatile Boolean liveCacheEnabledField = null;
+    private final Map<Long, LivePairCache.Row> liveCacheRows = new ConcurrentHashMap<>();
+    private final Map<Long, Long> liveCachePairsV = new ConcurrentHashMap<>();
+    private final Map<Long, Long> liveCachePairsI = new ConcurrentHashMap<>();
     private volatile String pendingTrashIds = null;
     private volatile String pendingTrashItems = null;
     private volatile String pendingTrashBefore = null;
     private volatile String pendingRestoreIds = null;
     private volatile String pendingRestoreItems = null;
+    private volatile String pendingTrashBindings = null;
+    private volatile String pendingRestoreBindings = null;
+    private final Object purgeLock = new Object();
+    private final Map<String, PurgeSnapshot> purgeTokens = new HashMap<>();
+    private final Map<String, List<PurgeSnapshot>> purgeBatches = new HashMap<>();
+    private final SecureRandom purgeRandom = new SecureRandom();
+    private PurgeSnapshot pendingPurge = null;
+    private List<PurgeSnapshot> pendingBatch = null;
+    private String pendingBatchToken = "";
+    private volatile boolean updateChecking = false;
+    private volatile boolean updateDownloading = false;
+    private volatile boolean updateWaitingPermission = false;
+    private volatile boolean updateInstallLaunched = false;
+    private volatile String updateVersion = "";
+    private volatile String updateApkUrl = "";
+    private volatile long updateAssetSize = 0L;
+    private volatile String updateSha256 = "";
+    private volatile String updateVerifiedVersion = "";
+    private volatile File updateApkFile = null;
     private volatile String pendingMoveIds = null;
     private volatile String pendingAlbum = null;
     private volatile boolean backIntercept = false;
@@ -157,6 +221,12 @@ public class MainActivity extends Activity {
     private volatile int dupTask = 0;
     private volatile boolean keepAwake = false;
     private volatile boolean resumed = true;
+    private StoryStore storyStore;
+    private final PostcardJobGuard postcardGuard = new PostcardJobGuard();
+    private final Object postcardLock = new Object();
+    private PostcardJobGuard.Ticket postcardTicket = null;
+    private File postcardFile = null;
+    private long postcardAssetId = 0L;
 
     private static class Asset {
         long id; // composite: (rawId << 1) | (video ? 1 : 0)
@@ -170,6 +240,10 @@ public class MainActivity extends Activity {
         int h;
         long size;
         long date;
+        long takenDate;
+        long modifiedSec;
+        long addedGen;
+        long modifiedGen;
         long durationMs;
         boolean screenshot;
         boolean favorite;
@@ -186,6 +260,14 @@ public class MainActivity extends Activity {
         };
 
         webView = new WebView(this);
+        storyStore = new StoryStore(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    PostcardFiles.cleanupExpired(getCacheDir(), System.currentTimeMillis(), PostcardFiles.TTL_MS);
+                } catch (Throwable ignored) {}
+            }
+        }, "postcard-cleanup").start();
         applySystemBars();
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -281,6 +363,7 @@ public class MainActivity extends Activity {
         try {
             Uri uri = request != null ? request.getUrl() : null;
             if (uri == null) return null;
+            if ("postcard.local".equals(uri.getHost())) return servePostcardPreview(uri);
             if (!"thumb.local".equals(uri.getHost())) return null;
             List<String> segs = uri.getPathSegments();
             if (segs == null || segs.size() < 2) return notFound();
@@ -338,16 +421,23 @@ public class MainActivity extends Activity {
         String c = liveMeta.get(uid);
         if (c != null) return c;
         String r;
-        try { r = detectLiveMeta(uid); } catch (Throwable t) { r = ""; }
+        boolean[] headOk = new boolean[1];
+        try { r = detectLiveMeta(uid, headOk); } catch (Throwable t) { r = ""; }
         if (r == null) r = "";
-        liveMeta.put(uid, r);
+        liveHeadOk.put(uid, headOk[0]);
+        // 读头失败/为空时不要写入空缓存，否则本轮有限重试无法再读取；
+        // 也不要用同名回退伪装成已确认的实况。
+        if (headOk[0]) liveMeta.put(uid, r);
         return r;
     }
 
     private String detectLiveMeta(long uid) {
+        return detectLiveMeta(uid, null);
+    }
+
+    private String detectLiveMeta(long uid, boolean[] headOkOut) {
+        if (headOkOut != null) headOkOut[0] = false;
         if ((uid & 1L) != 0L) return "";
-        Long pairVideo = liveVideoByImage.get(uid);
-        if (pairVideo != null && pairVideo.longValue() > 0L) return "vid:" + pairVideo;
         Long knownSize = idToSize.get(uid);
         long size = knownSize != null ? knownSize : -1L;
         if (size <= 0) {
@@ -360,30 +450,43 @@ public class MainActivity extends Activity {
                 if (c != null) try { c.close(); } catch (Throwable ignored) {}
             }
         }
-        if (size <= 0) return "";
-        String head = readHeadText(uriFor(uid), 16384);
-        if (head == null || head.isEmpty()) return "";
-        boolean flagOn = head.contains("MotionPhoto=\"1\"") || head.contains("MotionPhoto='1'")
-                || head.contains("MicroVideo=\"1\"") || head.contains("MicroVideo='1'");
-        if (!flagOn) return "";
-        long length = -1;
-        Matcher item = LIVE_ITEM.matcher(head);
-        if (item.find()) {
-            Matcher lm = LIVE_LEN.matcher(item.group());
-            if (lm.find()) {
-                try { length = Long.parseLong(lm.group(1)); } catch (Throwable ignored) {}
+        boolean headOk = false;
+        if (size > 0) {
+            String head = readHeadText(uriFor(uid), 16384);
+            headOk = head != null && !head.isEmpty();
+            if (headOkOut != null) headOkOut[0] = headOk;
+            if (headOk) {
+                boolean flagOn = head.contains("MotionPhoto=\"1\"") || head.contains("MotionPhoto='1'")
+                        || head.contains("MicroVideo=\"1\"") || head.contains("MicroVideo='1'");
+                if (flagOn) {
+                    long length = -1;
+                    Matcher item = LIVE_ITEM.matcher(head);
+                    if (item.find()) {
+                        Matcher lm = LIVE_LEN.matcher(item.group());
+                        if (lm.find()) {
+                            try { length = Long.parseLong(lm.group(1)); } catch (Throwable ignored) {}
+                        }
+                    }
+                    if (length <= 0) {
+                        Matcher om = LIVE_OLD_OFFSET.matcher(head);
+                        if (om.find()) {
+                            try { length = Long.parseLong(om.group(1)); } catch (Throwable ignored) {}
+                        }
+                    }
+                    // 文件自称内嵌实况但片段范围无效：不能退回同名配对，避免错认附片。
+                    if (length <= 0 || length >= size) return "";
+                    long offset = size - length;
+                    if (offset <= 0) return "";
+                    return offset + ":" + length;
+                }
             }
         }
-        if (length <= 0) {
-            Matcher om = LIVE_OLD_OFFSET.matcher(head);
-            if (om.find()) {
-                try { length = Long.parseLong(om.group(1)); } catch (Throwable ignored) {}
-            }
-        }
-        if (length <= 0 || length >= size) return "";
-        long offset = size - length;
-        if (offset <= 0) return "";
-        return offset + ":" + length;
+        // 读头失败/为空/不完整（或无法读取大小）时不得退回同名配对：
+        // 该回退只允许建立在读头成功的基础上，避免把失败缓存成实况/空结论。
+        if (!headOk) return "";
+        Long pairVideo = liveVideoByImage.get(uid);
+        if (pairVideo != null && pairVideo.longValue() > 0L) return "vid:" + pairVideo;
+        return "";
     }
 
     // 成对实况：把同名的独立 mp4 复制到缓存目录，供 serveLive 返回给 WebView 播放。
@@ -466,7 +569,7 @@ public class MainActivity extends Activity {
             }
             return new String(bos.toByteArray(), StandardCharsets.ISO_8859_1);
         } catch (Throwable t) {
-            return "";
+            return null;
         } finally {
             if (in != null) try { in.close(); } catch (Throwable ignored) {}
         }
@@ -860,6 +963,7 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERM) {
+            trashEpoch.incrementAndGet();
             notifyPermission();
         } else if (requestCode == REQ_LOC_PERM) {
             notifyLocationPermission();
@@ -868,9 +972,23 @@ public class MainActivity extends Activity {
 
     // ---------- media query ----------
 
+    private Cursor openMediaCursor(Uri uri, String[] fullProj, String[] baseProj, String sort, boolean[] fullOut) {
+        try {
+            Cursor c = getContentResolver().query(uri, fullProj, null, null, sort);
+            if (c != null) {
+                fullOut[0] = true;
+                return c;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "extended media query unsupported", t);
+        }
+        fullOut[0] = false;
+        return getContentResolver().query(uri, baseProj, null, null, sort);
+    }
+
     private void queryImages(List<Asset> out) {
         Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        String[] proj = {
+        String[] baseProj = {
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.WIDTH,
@@ -885,10 +1003,15 @@ public class MainActivity extends Activity {
                 MediaStore.MediaColumns.IS_FAVORITE,
                 MediaStore.MediaColumns.VOLUME_NAME
         };
+        String[] proj = Arrays.copyOf(baseProj, baseProj.length + 3);
+        proj[baseProj.length] = MediaStore.MediaColumns.DATE_MODIFIED;
+        proj[baseProj.length + 1] = MediaStore.MediaColumns.GENERATION_ADDED;
+        proj[baseProj.length + 2] = MediaStore.MediaColumns.GENERATION_MODIFIED;
         Cursor c = null;
         try {
-            c = getContentResolver().query(uri, proj, null, null,
-                    MediaStore.Images.Media.DATE_ADDED + " DESC");
+            boolean[] fullCols = new boolean[1];
+            c = openMediaCursor(uri, proj, baseProj, MediaStore.Images.Media.DATE_ADDED + " DESC", fullCols);
+            if (!fullCols[0]) liveCacheColumnsOk = false;
             if (c == null) return;
             int iId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
             int iName = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
@@ -903,6 +1026,10 @@ public class MainActivity extends Activity {
             int iMime = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE);
             int iFav = c.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE);
             int iVol = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME);
+            int iMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int iGenA = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_ADDED);
+            int iGenM = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED);
+            if (iMod < 0 || iGenA < 0 || iGenM < 0) liveCacheColumnsOk = false;
             while (c.moveToNext()) {
                 Asset a = new Asset();
                 a.id = ((long) c.getInt(iId)) << 1;
@@ -914,7 +1041,11 @@ public class MainActivity extends Activity {
                 a.size = c.getLong(iSize);
                 long dt = c.getLong(iTaken);
                 long da = c.getLong(iAdded);
+                a.takenDate = dt > 0 ? dt : 0L;
                 a.date = dt > 0 ? dt : da * 1000L;
+                a.modifiedSec = iMod >= 0 ? c.getLong(iMod) : 0L;
+                a.addedGen = iGenA >= 0 ? c.getLong(iGenA) : 0L;
+                a.modifiedGen = iGenM >= 0 ? c.getLong(iGenM) : 0L;
                 String b = c.getString(iBucket);
                 a.bucket = b == null ? "" : b;
                 a.bucketId = iBucketId >= 0 ? c.getLong(iBucketId) : 0L;
@@ -942,7 +1073,7 @@ public class MainActivity extends Activity {
 
     private void queryVideos(List<Asset> out) {
         Uri uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-        String[] proj = {
+        String[] baseProj = {
                 MediaStore.Video.Media._ID,
                 MediaStore.Video.Media.DISPLAY_NAME,
                 MediaStore.Video.Media.WIDTH,
@@ -958,10 +1089,15 @@ public class MainActivity extends Activity {
                 MediaStore.MediaColumns.IS_FAVORITE,
                 MediaStore.MediaColumns.VOLUME_NAME
         };
+        String[] proj = Arrays.copyOf(baseProj, baseProj.length + 3);
+        proj[baseProj.length] = MediaStore.MediaColumns.DATE_MODIFIED;
+        proj[baseProj.length + 1] = MediaStore.MediaColumns.GENERATION_ADDED;
+        proj[baseProj.length + 2] = MediaStore.MediaColumns.GENERATION_MODIFIED;
         Cursor c = null;
         try {
-            c = getContentResolver().query(uri, proj, null, null,
-                    MediaStore.Video.Media.DATE_ADDED + " DESC");
+            boolean[] fullCols = new boolean[1];
+            c = openMediaCursor(uri, proj, baseProj, MediaStore.Video.Media.DATE_ADDED + " DESC", fullCols);
+            if (!fullCols[0]) liveCacheColumnsOk = false;
             if (c == null) return;
             int iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
             int iName = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
@@ -977,6 +1113,10 @@ public class MainActivity extends Activity {
             int iDur = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
             int iFav = c.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE);
             int iVol = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME);
+            int iMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int iGenA = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_ADDED);
+            int iGenM = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED);
+            if (iMod < 0 || iGenA < 0 || iGenM < 0) liveCacheColumnsOk = false;
             while (c.moveToNext()) {
                 Asset a = new Asset();
                 a.id = (((long) c.getInt(iId)) << 1) | 1L;
@@ -988,7 +1128,11 @@ public class MainActivity extends Activity {
                 a.size = c.getLong(iSize);
                 long dt = c.getLong(iTaken);
                 long da = c.getLong(iAdded);
+                a.takenDate = dt > 0 ? dt : 0L;
                 a.date = dt > 0 ? dt : da * 1000L;
+                a.modifiedSec = iMod >= 0 ? c.getLong(iMod) : 0L;
+                a.addedGen = iGenA >= 0 ? c.getLong(iGenA) : 0L;
+                a.modifiedGen = iGenM >= 0 ? c.getLong(iGenM) : 0L;
                 String b = c.getString(iBucket);
                 a.bucket = b == null ? "" : b;
                 a.bucketId = iBucketId >= 0 ? c.getLong(iBucketId) : 0L;
@@ -1047,6 +1191,33 @@ public class MainActivity extends Activity {
     }
 
     private String buildAssetsJson() {
+        synchronized (trashIndexGate) {
+            trashEpoch.incrementAndGet();
+            rebuildingTrashIndex = true;
+        }
+        try {
+            return readIndexedAssets();
+        } finally {
+            synchronized (trashIndexGate) {
+                trashEpoch.incrementAndGet();
+                rebuildingTrashIndex = false;
+            }
+        }
+    }
+
+    private String readIndexedAssets() {
+        long cacheGen = ++liveCacheIndexGen;
+        liveCacheReadyGen = -1L;
+        liveCacheScanGen = -1L;
+        LivePairCache.cancel();
+        liveCacheScan = null;
+        liveCacheHits.clear();
+        liveCacheRequested.clear();
+        liveCacheVolVersions.clear();
+        liveCacheRows.clear();
+        liveCachePairsV.clear();
+        liveCachePairsI.clear();
+        liveCacheColumnsOk = true;
         idToType.clear();
         idToMime.clear();
         idToPath.clear();
@@ -1055,14 +1226,23 @@ public class MainActivity extends Activity {
         idToDur.clear();
         idToVol.clear();
         idToDate.clear();
+        idToTaken.clear();
+        idToModSec.clear();
+        idToAddedGen.clear();
+        idToModGen.clear();
         idToW.clear();
         idToH.clear();
         idToFav.clear();
         liveMeta.clear();
+        liveHeadOk.clear();
         liveFiles.clear();
         liveVideoByImage.clear();
         liveImageByVideo.clear();
-        if ("none".equals(permissionState())) return "[]";
+        if ("none".equals(permissionState())) {
+            liveCacheReadyGen = cacheGen;
+            liveCacheExecutor.execute(() -> LivePairCache.clear(getNoBackupFilesDir()));
+            return "[]";
+        }
         List<Asset> list = new ArrayList<>();
         queryImages(list);
         queryVideos(list);
@@ -1076,15 +1256,19 @@ public class MainActivity extends Activity {
             idToDur.put(a.id, a.durationMs);
             idToVol.put(a.id, a.volume == null ? "" : a.volume);
             idToDate.put(a.id, a.date);
+            idToTaken.put(a.id, a.takenDate);
+            idToModSec.put(a.id, a.modifiedSec);
+            idToAddedGen.put(a.id, a.addedGen);
+            idToModGen.put(a.id, a.modifiedGen);
             idToW.put(a.id, a.w);
             idToH.put(a.id, a.h);
             idToFav.put(a.id, a.favorite);
         }
         rebuildLivePairs();
+        scheduleLiveCacheScan(cacheGen, list);
         try {
             JSONArray arr = new JSONArray();
             for (Asset a : list) {
-                if (liveImageByVideo.containsKey(a.id)) continue;
                 JSONObject o = new JSONObject();
                 o.put("id", a.id);
                 o.put("t", a.type == 3 ? "v" : "i");
@@ -1097,9 +1281,17 @@ public class MainActivity extends Activity {
                 o.put("b", a.bucket);
                 o.put("bid", a.bucketId);
                 o.put("p", a.path);
+                o.put("vol", a.volume == null ? "" : a.volume);
                 o.put("m", a.mime);
                 o.put("sc", a.screenshot);
                 o.put("fav", a.favorite);
+                if (a.type == 3) {
+                    Long owner = liveImageByVideo.get(a.id);
+                    if (owner != null) o.put("liveOf", owner.longValue());
+                } else {
+                    Long liveVid = liveVideoByImage.get(a.id);
+                    if (liveVid != null) o.put("liveVid", liveVid.longValue());
+                }
                 arr.put(o);
             }
             return arr.toString();
@@ -1109,12 +1301,211 @@ public class MainActivity extends Activity {
         }
     }
 
+    private LivePairCache.Row liveRowOf(Asset a) {
+        long dur = a.type == 3 ? a.durationMs : 0L;
+        return new LivePairCache.Row(a.id, a.volume, a.path, a.name, a.mime,
+                a.size, a.takenDate, dur, a.modifiedSec, a.addedGen, a.modifiedGen);
+    }
+
+    private static long num(Map<Long, Long> m, long k) {
+        Long v = m == null ? null : m.get(k);
+        return v == null ? 0L : v.longValue();
+    }
+
+    private LivePairCache.Row liveRowOfMaps(long uid) {
+        long dur = (uid & 1L) == 1L ? num(idToDur, uid) : 0L;
+        return new LivePairCache.Row(uid, idToVol.get(uid), idToPath.get(uid), idToName.get(uid),
+                idToMime.get(uid), num(idToSize, uid), num(idToTaken, uid), dur,
+                num(idToModSec, uid), num(idToAddedGen, uid), num(idToModGen, uid));
+    }
+
+    private boolean liveCachePrefEnabled() {
+        boolean on = getSharedPreferences("live_cache", MODE_PRIVATE).getBoolean("enabled", true);
+        liveCacheEnabledField = on;
+        return on;
+    }
+
+    private void scheduleLiveCacheScan(long gen, List<Asset> list) {
+        boolean enabled = liveCachePrefEnabled();
+        if (!enabled || !liveCacheColumnsOk || !"full".equals(permissionState())) {
+            liveCacheReadyGen = gen;
+            liveCacheExecutor.execute(() -> LivePairCache.clear(getNoBackupFilesDir()));
+            return;
+        }
+        final List<Asset> snap = new ArrayList<>(list);
+        final Map<Long, Long> pairI = new HashMap<>(liveImageByVideo);
+        final Map<Long, Long> pairV = new HashMap<>(liveVideoByImage);
+        final String perm = permissionState();
+        liveCacheExecutor.execute(() -> prepareLiveCacheScan(gen, snap, pairI, pairV, perm));
+    }
+
+    private void prepareLiveCacheScan(long gen, List<Asset> snap, Map<Long, Long> pairI,
+                                      Map<Long, Long> pairV, String perm) {
+        if (gen != liveCacheIndexGen) return;
+        try {
+            LivePairCache.Scan scan = LivePairCache.begin(getNoBackupFilesDir(), true, perm);
+            Map<Long, Asset> byId = new HashMap<>();
+            for (Asset a : snap) byId.put(a.id, a);
+            Map<Long, LivePairCache.Row> rows = new HashMap<>();
+            Map<Long, Long> snapI = new HashMap<>();
+            Map<Long, Long> snapV = new HashMap<>();
+            Set<String> vols = new HashSet<>();
+            for (Long img : pairV.keySet()) {
+                Asset imgAsset = byId.get(img);
+                String vol = imgAsset == null ? null : imgAsset.volume;
+                if (vol != null && !vol.isEmpty()) vols.add(vol);
+            }
+            Map<String, String> versions = new HashMap<>();
+            for (String vol : vols) {
+                String vv;
+                try {
+                    String v = MediaStore.getVersion(getApplicationContext(), vol);
+                    if (v == null || v.isEmpty()) throw new IllegalStateException("no version");
+                    vv = v;
+                } catch (Throwable t) {
+                    LivePairCache.cancel();
+                    if (gen == liveCacheIndexGen) liveCacheReadyGen = gen;
+                    return;
+                }
+                versions.put(vol, vv);
+            }
+            Map<Long, LivePairCache.Key> requested = new HashMap<>();
+            Map<Long, Long> hits = new HashMap<>();
+            int step = 0;
+            for (Asset img : snap) {
+                if ((++step & 127) == 0 && gen != liveCacheIndexGen) {
+                    LivePairCache.cancel();
+                    return;
+                }
+                if (img.type != 1) continue;
+                Long vid = pairV.get(img.id);
+                if (vid == null) continue;
+                Asset v = byId.get(vid);
+                if (v == null || v.type != 3) continue;
+                String vv = versions.get(img.volume == null ? "" : img.volume);
+                if (vv == null) continue;
+                LivePairCache.Key key = scan.key(liveRowOf(img), liveRowOf(v), vv, pairV, pairI);
+                if (key == null) continue;
+                rows.put(img.id, liveRowOf(img));
+                rows.put(v.id, liveRowOf(v));
+                snapV.put(img.id, vid);
+                Long owner = pairI.get(vid);
+                if (owner != null) snapI.put(vid, owner);
+                requested.put(img.id, key);
+                if (scan.hit(key)) hits.put(img.id, vid);
+            }
+            if (gen != liveCacheIndexGen) {
+                LivePairCache.cancel();
+                return;
+            }
+            liveCacheVolVersions.clear();
+            liveCacheVolVersions.putAll(versions);
+            liveCacheRequested.clear();
+            liveCacheRequested.putAll(requested);
+            liveCachePairsV.clear();
+            liveCachePairsV.putAll(snapV);
+            liveCachePairsI.clear();
+            liveCachePairsI.putAll(snapI);
+            liveCacheRows.clear();
+            liveCacheRows.putAll(rows);
+            liveCacheHits.clear();
+            liveCacheHits.putAll(hits);
+            liveCacheScan = scan;
+            liveCacheScanGen = gen;
+            liveCacheReadyGen = gen;
+        } catch (Throwable t) {
+            LivePairCache.cancel();
+            if (gen == liveCacheIndexGen) {
+                liveCacheScan = null;
+                liveCacheHits.clear();
+                liveCacheReadyGen = gen;
+            }
+        }
+    }
+
+    private void scheduleLiveCacheConfirm(long photoId, long vid) {
+        liveCacheExecutor.execute(() -> {
+            try {
+                LivePairCache.Scan scan = liveCacheScan;
+                if (scan == null || liveCacheScanGen != liveCacheIndexGen) return;
+                LivePairCache.Key requested = liveCacheRequested.get(photoId);
+                if (requested == null) return;
+                long token = liveCacheIndexGen;
+                if (!Long.valueOf(vid).equals(liveVideoByImage.get(photoId))
+                        || !Long.valueOf(photoId).equals(liveImageByVideo.get(vid))) return;
+                String vol = idToVol.get(photoId);
+                String vv = vol == null ? null : liveCacheVolVersions.get(vol);
+                if (vv == null) return;
+                String curVersion = MediaStore.getVersion(getApplicationContext(), vol);
+                if (curVersion == null || !curVersion.equals(vv)) return;
+                if (token != liveCacheIndexGen) return;
+                LivePairCache.Row photo = liveRowOfMaps(photoId);
+                LivePairCache.Row video = liveRowOfMaps(vid);
+                LivePairCache.Key current = scan.key(photo, video, vv,
+                        liveVideoByImage, liveImageByVideo);
+                scan.confirm(requested, current, true, "paired", vid);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void finishLiveCache(long token) {
+        liveCacheExecutor.execute(() -> {
+            try {
+                if (token != liveCacheIndexGen) return;
+                LivePairCache.Scan scan = liveCacheScan;
+                if (scan != null && liveCacheScanGen == token) scan.finish();
+                liveCacheScan = null;
+            } catch (Throwable ignored) {
+                LivePairCache.cancel();
+            }
+        });
+    }
+
+    private String liveCacheHitsJson() {
+        try {
+            JSONObject o = new JSONObject();
+            long idx = liveCacheIndexGen;
+            boolean ready = liveCacheReadyGen == idx;
+            o.put("ready", ready);
+            o.put("token", idx);
+            o.put("enabled", Boolean.TRUE.equals(liveCacheEnabledField));
+            JSONArray hits = new JSONArray();
+            if (ready) {
+                for (Map.Entry<Long, Long> e : liveCacheHits.entrySet()) {
+                    JSONArray p = new JSONArray();
+                    p.put(e.getKey().longValue());
+                    p.put(e.getValue().longValue());
+                    hits.put(p);
+                }
+            }
+            o.put("hits", hits);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"ready\":true,\"token\":0,\"enabled\":false,\"hits\":[]}";
+        }
+    }
+
+    private void clearLiveCacheForPermission() {
+        liveCacheIndexGen++;
+        liveCacheReadyGen = liveCacheIndexGen;
+        liveCacheScan = null;
+        liveCacheHits.clear();
+        liveCacheRequested.clear();
+        liveCacheVolVersions.clear();
+        liveCacheRows.clear();
+        liveCachePairsV.clear();
+        liveCachePairsI.clear();
+        liveCacheExecutor.execute(() -> LivePairCache.clear(getNoBackupFilesDir()));
+    }
+
     // vivo 等机型的实况照片是“同目录同名 jpg + mp4”成对存储（JPG 里没有 MotionPhoto 标记）。
-    // 这里按 (RELATIVE_PATH|去扩展名文件名) 配对；时长 <= 15 秒的短视频才当作实况视频，避免误隐藏同名普通视频。
+    // 只在同一存储卷、同一相对目录、去扩展名同名、双方 DATE_TAKEN 均有效且时间接近、唯一候选时建立配对（不采用 DATE_ADDED 推断）；
+    // 时长 > 0 且 <= 15 秒的短视频才当作实况视频，避免误隐藏同名普通视频或缺失时长的视频。
     private void rebuildLivePairs() {
         liveVideoByImage.clear();
         liveImageByVideo.clear();
-        Map<String, Long> imageByKey = new HashMap<>();
+        Map<String, List<Long>> imagesByKey = new HashMap<>();
         for (Map.Entry<Long, String> e : idToName.entrySet()) {
             long uid = e.getKey();
             if ((uid & 1L) != 0L) continue;
@@ -1124,26 +1515,58 @@ public class MainActivity extends Activity {
             String ext = low.substring(dot + 1);
             if (!ext.equals("jpg") && !ext.equals("jpeg")) continue;
             String path = idToPath.get(uid);
-            path = path == null ? "" : path.toLowerCase(Locale.ROOT);
-            imageByKey.put(path + "|" + low.substring(0, dot), uid);
+            path = path == null ? "" : path.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            String vol = idToVol.get(uid);
+            vol = vol == null ? "" : vol.trim().toLowerCase(Locale.ROOT);
+            Long date = idToTaken.get(uid);
+            if (path.isEmpty() || vol.isEmpty() || date == null || date.longValue() <= 0L) continue;
+            String key = vol + "|" + path + "|" + low.substring(0, dot);
+            List<Long> list = imagesByKey.get(key);
+            if (list == null) { list = new ArrayList<>(); imagesByKey.put(key, list); }
+            list.add(uid);
         }
-        if (imageByKey.isEmpty()) return;
+        if (imagesByKey.isEmpty()) return;
+        Map<String, List<Long>> videosByKey = new HashMap<>();
         for (Map.Entry<Long, String> e : idToName.entrySet()) {
             long uid = e.getKey();
             if ((uid & 1L) == 0L) continue;
             Long dur = idToDur.get(uid);
-            if (dur != null && dur > 15000L) continue;
+            if (dur == null || dur.longValue() <= 0L || dur.longValue() > 15000L) continue;
             String low = e.getValue() == null ? "" : e.getValue().toLowerCase(Locale.ROOT);
             int dot = low.lastIndexOf('.');
             if (dot <= 0) continue;
             String ext = low.substring(dot + 1);
             if (!ext.equals("mp4") && !ext.equals("mov")) continue;
             String path = idToPath.get(uid);
-            path = path == null ? "" : path.toLowerCase(Locale.ROOT);
-            Long img = imageByKey.get(path + "|" + low.substring(0, dot));
-            if (img == null) continue;
-            liveVideoByImage.put(img, uid);
-            liveImageByVideo.put(uid, img);
+            path = path == null ? "" : path.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+            while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            String vol = idToVol.get(uid);
+            vol = vol == null ? "" : vol.trim().toLowerCase(Locale.ROOT);
+            Long date = idToTaken.get(uid);
+            if (path.isEmpty() || vol.isEmpty() || date == null || date.longValue() <= 0L) continue;
+            String key = vol + "|" + path + "|" + low.substring(0, dot);
+            List<Long> imgs = imagesByKey.get(key);
+            if (imgs == null || imgs.size() != 1) continue;
+            List<Long> list = videosByKey.get(key);
+            if (list == null) { list = new ArrayList<>(); videosByKey.put(key, list); }
+            list.add(uid);
+        }
+        for (Map.Entry<String, List<Long>> e : videosByKey.entrySet()) {
+            List<Long> vids = e.getValue();
+            if (vids == null || vids.size() != 1) continue;
+            List<Long> imgs = imagesByKey.get(e.getKey());
+            if (imgs == null || imgs.size() != 1) continue;
+            long img = imgs.get(0).longValue();
+            long vid = vids.get(0).longValue();
+            Long idt = idToTaken.get(img);
+            Long vdt = idToTaken.get(vid);
+            if (idt == null || vdt == null) continue;
+            long diff = idt.longValue() - vdt.longValue();
+            if (diff < 0) diff = -diff;
+            if (diff > 5000L) continue;
+            liveVideoByImage.put(img, vid);
+            liveImageByVideo.put(vid, img);
         }
     }
 
@@ -1576,49 +1999,169 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void doTrash(final String idsJson) {
-        try {
-            JSONArray arr = new JSONArray(idsJson);
-            final ArrayList<Uri> uris = new ArrayList<>();
-            HashSet<Long> seen = new HashSet<>();
-            JSONArray items = new JSONArray();
-            for (int i = 0; i < arr.length(); i++) {
-                long id = arr.getLong(i);
-                if (seen.add(id)) {
-                    Uri u = uriFor(id);
-                    if (u != null) { uris.add(u); items.put(trashItemJson(id, id, false)); }
-                }
-                // 成对实况：删图时连同名视频一起进回收站
-                Long pv = liveVideoByImage.get(id);
-                if (pv != null && seen.add(pv)) {
-                    Uri vu = uriFor(pv);
-                    if (vu != null) { uris.add(vu); items.put(trashItemJson(pv, id, true)); }
-                }
+    // DATA-002: invalidate an unsubmitted request on reload, permission change or pause.
+    private final java.util.concurrent.atomic.AtomicLong trashEpoch = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicBoolean checkingTrash = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Object trashIndexGate = new Object();
+    private volatile boolean rebuildingTrashIndex;
+
+    private static final String[] TRASH_PROJECTION = {
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.IS_TRASHED, MediaStore.MediaColumns.IS_PENDING
+    };
+
+    private final class TrashTarget {
+        final long uid;
+        final int type;
+        final String name, path, volume, mime;
+        final Long size, date;
+        final Uri uri;
+
+        TrashTarget(long id) {
+            uid = id;
+            type = (id & 1L) == 1L ? 3 : 1;
+            name = idToName.get(id);
+            path = idToPath.get(id);
+            volume = idToVol.get(id);
+            mime = idToMime.get(id);
+            size = idToSize.get(id);
+            date = idToDate.get(id);
+            if (uid <= 0 || uid > 9007199254740991L || name == null || name.isEmpty()
+                    || path == null || volume == null || volume.isEmpty() || mime == null || mime.isEmpty()
+                    || size == null || size < 0 || date == null || date <= 0 || !stillIndexed()) {
+                throw new IllegalArgumentException("Unverified media identity");
             }
-            if (uris.isEmpty()) {
-                notifyTrash(false, idsJson, null);
+            Uri collection = type == 3 ? MediaStore.Video.Media.getContentUri(volume)
+                    : MediaStore.Images.Media.getContentUri(volume);
+            uri = ContentUris.withAppendedId(collection, uid >> 1);
+        }
+
+        boolean stillIndexed() {
+            return Integer.valueOf(type).equals(idToType.get(uid))
+                    && name.equals(idToName.get(uid)) && path.equals(idToPath.get(uid))
+                    && volume.equals(idToVol.get(uid)) && mime.equals(idToMime.get(uid))
+                    && size.equals(idToSize.get(uid)) && date.equals(idToDate.get(uid));
+        }
+
+        boolean matchesMediaStore() {
+            try (Cursor c = getContentResolver().query(uri, TRASH_PROJECTION, null, null, null)) {
+                if (c == null || !c.moveToFirst()) return false;
+                long taken = colLong(c, MediaStore.MediaColumns.DATE_TAKEN, 0);
+                long stamp = taken > 0 ? taken : colLong(c, MediaStore.MediaColumns.DATE_ADDED, -1) * 1000L;
+                return colLong(c, MediaStore.MediaColumns._ID, -1) == (uid >> 1)
+                        && colLong(c, MediaStore.MediaColumns.IS_TRASHED, -1) == 0
+                        && colLong(c, MediaStore.MediaColumns.IS_PENDING, -1) == 0
+                        && volume.equals(colStr(c, MediaStore.MediaColumns.VOLUME_NAME))
+                        && name.equals(colStr(c, MediaStore.MediaColumns.DISPLAY_NAME))
+                        && path.equals(colStr(c, MediaStore.MediaColumns.RELATIVE_PATH))
+                        && mime.equals(colStr(c, MediaStore.MediaColumns.MIME_TYPE))
+                        && size == colLong(c, MediaStore.MediaColumns.SIZE, -1)
+                        && date == stamp && !c.moveToNext();
+            }
+        }
+    }
+
+    private boolean trashContextValid(long epoch, String permission) {
+        return resumed && !isFinishing() && !isDestroyed() && !rebuildingTrashIndex
+                && trashEpoch.get() == epoch && pendingTrashIds == null
+                && ("full".equals(permission) || "partial".equals(permission))
+                && permission.equals(permissionState());
+    }
+
+    private void rejectTrash(String ids) {
+        checkingTrash.set(false);
+        pendingTrashBindings = null;
+        notifyTrash(false, ids, null);
+    }
+
+    private void verifyTrashSelection(String ids, long epoch, String permission) {
+        try {
+            JSONArray arr = new JSONArray(ids);
+            if (arr.length() == 0 || !trashContextValid(epoch, permission)) {
+                rejectTrash(ids);
                 return;
             }
-            pendingTrashIds = idsJson;
-            pendingTrashItems = items.toString();
-            pendingTrashBefore = captureFree(items).toString();
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    try {
-                        PendingIntent pi = MediaStore.createTrashRequest(getContentResolver(), uris, true);
-                        startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH, null, 0, 0, 0);
-                    } catch (Throwable e) {
-                        Log.e(TAG, "trash request failed", e);
-                        pendingTrashIds = null;
-                        pendingTrashItems = null;
-                        pendingTrashBefore = null;
-                        notifyTrash(false, idsJson, null);
+            ArrayList<TrashTarget> targets = new ArrayList<>();
+            ArrayList<Uri> uris = new ArrayList<>();
+            HashSet<Long> seen = new HashSet<>();
+            JSONArray items = new JSONArray();
+            JSONArray storyBindings = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                long id = arr.getLong(i);
+                if (!seen.add(id) || trashEpoch.get() != epoch) {
+                    rejectTrash(ids);
+                    return;
+                }
+                TrashTarget target = new TrashTarget(id);
+                if (!target.matchesMediaStore()) {
+                    rejectTrash(ids);
+                    return;
+                }
+                targets.add(target);
+                uris.add(target.uri);
+                items.put(trashItemJson(id, id, false));
+                if (storyStore != null && target.type == 1) {
+                    String binding = storyStore.captureBinding(target.volume, target.uid >> 1, true);
+                    if (binding != null && !binding.isEmpty()) {
+                        JSONObject bo = new JSONObject(binding);
+                        bo.put("vol", target.volume);
+                        bo.put("raw", target.uid >> 1);
+                        storyBindings.put(bo);
                     }
                 }
+            }
+            final String bindingsJson = storyBindings.toString();
+            String before = captureFree(items).toString();
+            String report = items.toString();
+            runOnUiThread(() -> {
+                try {
+                    synchronized (trashIndexGate) {
+                        if (!trashContextValid(epoch, permission)) {
+                            rejectTrash(ids);
+                            return;
+                        }
+                        for (TrashTarget target : targets) {
+                            if (!target.stillIndexed()) {
+                                rejectTrash(ids);
+                                return;
+                            }
+                        }
+                        PendingIntent pi = MediaStore.createTrashRequest(getContentResolver(), uris, true);
+                        pendingTrashIds = ids;
+                        pendingTrashItems = report;
+                        pendingTrashBefore = before;
+                        pendingTrashBindings = bindingsJson;
+                        startIntentSenderForResult(pi.getIntentSender(), REQ_TRASH, null, 0, 0, 0);
+                    }
+                    checkingTrash.set(false);
+                } catch (Exception e) {
+                    pendingTrashIds = null;
+                    pendingTrashItems = null;
+                    pendingTrashBefore = null;
+                    pendingTrashBindings = null;
+                    rejectTrash(ids);
+                }
             });
-        } catch (Throwable e) {
-            Log.e(TAG, "trash parse failed", e);
-            notifyTrash(false, idsJson, null);
+        } catch (Exception e) {
+            rejectTrash(ids);
+        }
+    }
+
+    private void doTrash(final String idsJson) {
+        if (!checkingTrash.compareAndSet(false, true)) return;
+        try {
+            long epoch = trashEpoch.get();
+            String permission = permissionState();
+            if (!trashContextValid(epoch, permission)) {
+                rejectTrash(idsJson);
+                return;
+            }
+            new Thread(() -> verifyTrashSelection(idsJson, epoch, permission), "TrashCheck").start();
+        } catch (Exception e) {
+            rejectTrash(idsJson);
         }
     }
 
@@ -1649,6 +2192,8 @@ public class MainActivity extends Activity {
             }
             JSONArray items = new JSONArray();
             long totalSize = 0;
+            synchronized (purgeLock) { purgeTokens.clear(); purgeBatches.clear(); }
+            List<PurgeSnapshot> eligible = new ArrayList<>();
             String[] tables = {
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString(),
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()
@@ -1666,9 +2211,36 @@ public class MainActivity extends Activity {
                     MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
                     MediaStore.MediaColumns.DATE_ADDED,
                     MediaStore.MediaColumns.DATE_TAKEN,
-                    MediaStore.MediaColumns.MIME_TYPE
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED
             };
             String[] proj2 = {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.DATE_TAKEN,
+                    MediaStore.MediaColumns.MIME_TYPE,
+                    MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED
+            };
+            String[] proj3 = {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.DATE_EXPIRES,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.DATE_TAKEN,
+                    MediaStore.MediaColumns.MIME_TYPE
+            };
+            String[] proj4 = {
                     MediaStore.MediaColumns._ID,
                     MediaStore.MediaColumns.DISPLAY_NAME,
                     MediaStore.MediaColumns.SIZE,
@@ -1689,30 +2261,58 @@ public class MainActivity extends Activity {
                     try {
                         c = getContentResolver().query(base, proj, qa, null);
                     } catch (Throwable e1) {
-                        c = getContentResolver().query(base, proj2, qa, null);
+                        try {
+                            c = getContentResolver().query(base, proj2, qa, null);
+                        } catch (Throwable e2) {
+                            try {
+                                c = getContentResolver().query(base, proj3, qa, null);
+                            } catch (Throwable e3) {
+                                c = getContentResolver().query(base, proj4, qa, null);
+                            }
+                        }
                     }
                     if (c == null) { anyError = true; errText = "系统媒体库没有返回数据"; continue; }
                     while (c.moveToNext()) {
                         int iTr = colIdx(c, MediaStore.MediaColumns.IS_TRASHED);
-                        if (iTr >= 0 && !c.isNull(iTr) && c.getInt(iTr) != 1) continue;
+                        int trashed = (iTr >= 0 && !c.isNull(iTr)) ? c.getInt(iTr) : -1;
+                        if (trashed == 0) continue;
                         long rawId = colLong(c, MediaStore.MediaColumns._ID, -1L);
                         if (rawId < 0) continue;
-                        long size = colLong(c, MediaStore.MediaColumns.SIZE, 0L);
+                        long sizeKnown = colLong(c, MediaStore.MediaColumns.SIZE, -1L);
+                        long size = sizeKnown < 0 ? 0L : sizeKnown;
+                        String name = colStr(c, MediaStore.MediaColumns.DISPLAY_NAME);
+                        String volume = colStr(c, MediaStore.MediaColumns.VOLUME_NAME);
+                        String mime = colStr(c, MediaStore.MediaColumns.MIME_TYPE);
+                        long genAdded = colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L);
+                        long genModified = colLong(c, MediaStore.MediaColumns.GENERATION_MODIFIED, -1L);
+                        String volumeVersion = volumeVersionFor(volume);
+                        String rel = colStr(c, MediaStore.MediaColumns.RELATIVE_PATH);
                         String owner = colStr(c, MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
+                        long uid = (rawId << 1) | (video ? 1L : 0L);
                         JSONObject o = new JSONObject();
-                        o.put("uid", (rawId << 1) | (video ? 1L : 0L));
+                        o.put("uid", uid);
                         o.put("t", video ? 3 : 1);
                         o.put("rawId", rawId);
-                        o.put("n", colStr(c, MediaStore.MediaColumns.DISPLAY_NAME));
+                        o.put("n", name);
                         o.put("s", size);
-                        o.put("p", colStr(c, MediaStore.MediaColumns.RELATIVE_PATH));
-                        o.put("v", colStr(c, MediaStore.MediaColumns.VOLUME_NAME));
+                        o.put("p", rel);
+                        o.put("v", volume);
                         o.put("owner", owner);
-                        o.put("m", colStr(c, MediaStore.MediaColumns.MIME_TYPE));
+                        o.put("m", mime);
                         o.put("expires", colLong(c, MediaStore.MediaColumns.DATE_EXPIRES, 0L));
                         long da = colLong(c, MediaStore.MediaColumns.DATE_ADDED, 0L);
                         long dt = colLong(c, MediaStore.MediaColumns.DATE_TAKEN, 0L);
                         o.put("d", dt > 0 ? dt : da * 1000L);
+                        // 只有身份快照完整时才下发一次性彻底删除标记（tk）。
+                        if (trashed == 1 && sizeKnown >= 0 && genAdded >= 0 && genModified >= 0
+                                && !volumeVersion.isEmpty() && !name.isEmpty() && !volume.isEmpty() && !mime.isEmpty()) {
+                            String tk = newPurgeToken();
+                            PurgeSnapshot sn = new PurgeSnapshot(tk, uid, rawId, video, volume, name, sizeKnown, mime,
+                                    genAdded, genModified, volumeVersion, rel, dt, da);
+                            synchronized (purgeLock) { purgeTokens.put(tk, sn); }
+                            eligible.add(sn);
+                            o.put("tk", tk);
+                        }
                         items.put(o);
                         totalSize += size;
                     }
@@ -1723,6 +2323,13 @@ public class MainActivity extends Activity {
                 } finally {
                     if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
                 }
+            }
+            // 一键批量仅在图片、视频两表均完整读取且行身份完整时下发；查询异常或降级投影不下发。
+            if (!anyError && !eligible.isEmpty()) {
+                String batchTk = newPurgeToken();
+                synchronized (purgeLock) { purgeBatches.put(batchTk, eligible); }
+                res.put("batchTk", batchTk);
+                res.put("batchCount", eligible.size());
             }
             res.put("supported", !anyError || items.length() > 0 || errText.isEmpty());
             if (anyError) res.put("warning", errText);
@@ -1744,12 +2351,306 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------- permanent delete from system trash (single item) ----------
+    private static final class PurgeSnapshot {
+        final String token;
+        final long uid;
+        final long rawId;
+        final boolean video;
+        final String volume;
+        final String name;
+        final long size;
+        final String mime;
+        final long generationAdded;
+        final long generationModified;
+        final String volumeVersion;
+        final String relPath;
+        final long dateTaken;
+        final long dateAdded;
+        volatile String storyRid = "";
+        volatile long storyRev = -1L;
+
+        PurgeSnapshot(String token, long uid, long rawId, boolean video, String volume, String name, long size, String mime,
+                      long generationAdded, long generationModified, String volumeVersion,
+                      String relPath, long dateTaken, long dateAdded) {
+            this.token = token;
+            this.uid = uid;
+            this.rawId = rawId;
+            this.video = video;
+            this.volume = volume;
+            this.name = name;
+            this.size = size;
+            this.mime = mime;
+            this.generationAdded = generationAdded;
+            this.generationModified = generationModified;
+            this.volumeVersion = volumeVersion == null ? "" : volumeVersion;
+            this.relPath = relPath == null ? "" : relPath;
+            this.dateTaken = dateTaken;
+            this.dateAdded = dateAdded;
+        }
+    }
+
+    private String newPurgeToken() {
+        byte[] b = new byte[16];
+        purgeRandom.nextBytes(b);
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < b.length; i++) sb.append(String.format(Locale.US, "%02x", b[i] & 0xFF));
+        return sb.toString();
+    }
+
+    private Uri purgeRowUri(PurgeSnapshot sn) {
+        Uri collection = sn.video ? MediaStore.Video.Media.getContentUri(sn.volume) : MediaStore.Images.Media.getContentUri(sn.volume);
+        return ContentUris.withAppendedId(collection, sn.rawId);
+    }
+
+    // 申请系统彻底删除前重读逐项身份与回收标记；返回空串表示通过，否则为拒绝原因。
+    private String verifyPurgeSnapshot(PurgeSnapshot sn) {
+        Cursor c = null;
+        try {
+            if (sn == null) return "缺少这一项的核对信息，未执行删除";
+            if (sn.rawId < 0 || sn.size < 0 || sn.generationAdded < 0 || sn.generationModified < 0
+                    || sn.volumeVersion == null || sn.volumeVersion.isEmpty()
+                    || sn.name == null || sn.name.isEmpty()
+                    || sn.volume == null || sn.volume.isEmpty()
+                    || sn.mime == null || sn.mime.isEmpty()) {
+                return "这一项缺少可核对的信息，未执行删除";
+            }
+            Uri row = purgeRowUri(sn);
+            String[] proj = {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.VOLUME_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED,
+                    MediaStore.MediaColumns.GENERATION_ADDED,
+                    MediaStore.MediaColumns.GENERATION_MODIFIED,
+                    MediaStore.MediaColumns.MIME_TYPE
+            };
+            Bundle qa = new Bundle();
+            qa.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            c = getContentResolver().query(row, proj, qa, null);
+            if (c == null) return "无法重新核对这一项的状态，未执行删除";
+            if (!c.moveToFirst()) return "这一项已不在系统回收站中，未执行删除";
+            int iTr = colIdx(c, MediaStore.MediaColumns.IS_TRASHED);
+            if (iTr < 0 || c.isNull(iTr) || c.getInt(iTr) != 1) return "这一项已不在系统回收站中，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns._ID, -1L) != sn.rawId) return "媒体标识已变化，未执行删除";
+            if (!sn.name.equals(colStr(c, MediaStore.MediaColumns.DISPLAY_NAME))) return "文件名已变化，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns.SIZE, -1L) != sn.size) return "文件大小已变化，未执行删除";
+            if (!sn.volume.equals(colStr(c, MediaStore.MediaColumns.VOLUME_NAME))) return "存储卷已变化，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns.GENERATION_ADDED, -1L) != sn.generationAdded) return "媒体版本已变化，未执行删除";
+            if (colLong(c, MediaStore.MediaColumns.GENERATION_MODIFIED, -1L) != sn.generationModified) return "媒体版本已变化，未执行删除";
+            if (!sn.volumeVersion.equals(volumeVersionFor(sn.volume))) return "媒体库版本已变化，未执行删除";
+            if (!sn.mime.equals(colStr(c, MediaStore.MediaColumns.MIME_TYPE))) return "媒体类型已变化，未执行删除";
+            return "";
+        } catch (Throwable t) {
+            Log.w(TAG, "verifyPurgeSnapshot failed", t);
+            return "无法重新核对这一项的状态，未执行删除";
+        } finally {
+            if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    // 系统确认后重查同一媒体记录：仅将「MATCH_INCLUDE 查询成功且已无记录」判为 deleted。
+    private String verifyAfterPurge(PurgeSnapshot sn) {
+        Cursor c = null;
+        try {
+            Uri row = purgeRowUri(sn);
+            String[] proj = { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.IS_TRASHED };
+            Bundle qa = new Bundle();
+            qa.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+            c = getContentResolver().query(row, proj, qa, null);
+            if (c == null) return "unknown";
+            if (!c.moveToFirst()) return "deleted";
+            int iTr = colIdx(c, MediaStore.MediaColumns.IS_TRASHED);
+            if (iTr < 0 || c.isNull(iTr)) return "unknown";
+            int tv = c.getInt(iTr);
+            if (tv == 1) return "stillTrashed";
+            if (tv == 0) return "exists";
+            return "unknown";
+        } catch (Throwable t) {
+            Log.w(TAG, "verifyAfterPurge failed", t);
+            return "unknown";
+        } finally {
+            if (c != null) { try { c.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private void doPurge(String token) {
+        final String tk = token == null ? "" : token;
+        final PurgeSnapshot sn;
+        synchronized (purgeLock) {
+            sn = purgeTokens.remove(tk);
+            if (sn == null) {
+                notifyPurge("stale", tk, null, "列表已更新或该确认已失效，请重新读取后再试");
+                return;
+            }
+            if (pendingPurge != null || pendingBatch != null) {
+                notifyPurge("blocked", tk, sn, "上一条彻底删除请求尚未结束，本次未执行");
+                return;
+            }
+            pendingPurge = sn;
+        }
+        final String why = verifyPurgeSnapshot(sn);
+        if (!why.isEmpty()) {
+            synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+            notifyPurge("blocked", tk, sn, why);
+            return;
+        }
+        bindStoryForPurge(sn);
+        final Uri rowUri;
+        try {
+            rowUri = purgeRowUri(sn);
+        } catch (Throwable t) {
+            Log.e(TAG, "purge uri failed", t);
+            synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+            notifyPurge("error", tk, sn, "无法定位这一项，未执行删除");
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!resumed || isFinishing() || isDestroyed()) {
+                    synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+                    notifyPurge("blocked", tk, sn, "应用不在前台，未执行彻底删除");
+                    return;
+                }
+                try {
+                    PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), Collections.singletonList(rowUri));
+                    startIntentSenderForResult(pi.getIntentSender(), REQ_PURGE, null, 0, 0, 0);
+                } catch (Throwable e) {
+                    Log.e(TAG, "purge request failed", e);
+                    synchronized (purgeLock) { if (pendingPurge == sn) pendingPurge = null; }
+                    notifyPurge("error", tk, sn, "未能发起彻底删除请求");
+                }
+            }
+        });
+    }
+
+    // 一键彻底删除：只使用列表读取时生成的一批快照；整批任一项目身份或状态变化即整批拒绝。
+    private void doPurgeBatch(String token) {
+        final String bt = token == null ? "" : token;
+        final List<PurgeSnapshot> batch;
+        synchronized (purgeLock) {
+            batch = purgeBatches.remove(bt);
+            if (batch == null || batch.isEmpty()) {
+                notifyPurgeBatchState("stale", bt, "列表已更新或该确认已失效，请重新读取后再试");
+                return;
+            }
+            if (pendingPurge != null || pendingBatch != null) {
+                notifyPurgeBatchState("blocked", bt, "上一条彻底删除请求尚未结束，本次未执行");
+                return;
+            }
+            if (batch.size() > 2000) {
+                notifyPurgeBatchState("blocked", bt, "单次最多彻底删除 2000 项，本次未执行");
+                return;
+            }
+            pendingBatch = batch;
+            pendingBatchToken = bt;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final ArrayList<Uri> uris = new ArrayList<>();
+                try {
+                    for (int i = 0; i < batch.size(); i++) {
+                        PurgeSnapshot sn = batch.get(i);
+                        String why = verifyPurgeSnapshot(sn);
+                        if (!why.isEmpty()) {
+                            synchronized (purgeLock) {
+                                if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                            }
+                            notifyPurgeBatchState("blocked", bt, "列表中有项目已变化，未执行任何彻底删除：" + why);
+                            return;
+                        }
+                        bindStoryForPurge(sn);
+                        uris.add(purgeRowUri(sn));
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "purge batch verify failed", t);
+                    synchronized (purgeLock) {
+                        if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                    }
+                    notifyPurgeBatchState("error", bt, "无法核对列表中的项目，未执行彻底删除");
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!resumed || isFinishing() || isDestroyed()) {
+                            synchronized (purgeLock) {
+                                if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                            }
+                            notifyPurgeBatchState("blocked", bt, "应用不在前台，未执行彻底删除");
+                            return;
+                        }
+                        try {
+                            PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), uris);
+                            startIntentSenderForResult(pi.getIntentSender(), REQ_PURGE_BATCH, null, 0, 0, 0);
+                        } catch (Throwable e) {
+                            Log.e(TAG, "purge batch request failed", e);
+                            synchronized (purgeLock) {
+                                if (pendingBatch == batch) { pendingBatch = null; pendingBatchToken = ""; }
+                            }
+                            notifyPurgeBatchState("error", bt, "未能发起彻底删除请求");
+                        }
+                    }
+                });
+            }
+        }, "PurgeBatchVerify").start();
+    }
+
+    private void notifyPurgeBatchState(String state, String token, String note) {
+        JSONObject report = new JSONObject();
+        try {
+            if (note != null && !note.isEmpty()) report.put("note", note);
+        } catch (Throwable ignored) {}
+        notifyPurgeBatch(state, token, report);
+    }
+
+    private void notifyPurgeBatch(String state, String token, JSONObject report) {
+        if (report == null) report = new JSONObject();
+        try {
+            report.put("state", state == null ? "unknown" : state);
+            report.put("time", System.currentTimeMillis());
+        } catch (Throwable ignored) {}
+        final String js = "window.onPurgeBatchResult && window.onPurgeBatchResult(" + JSONObject.quote(state == null ? "unknown" : state) + ","
+                + JSONObject.quote(token == null ? "" : token) + ","
+                + JSONObject.quote(report.toString()) + ")";
+        if (webView == null) return;
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void notifyPurge(String state, String token, PurgeSnapshot sn, String note) {
+        JSONObject report = new JSONObject();
+        try {
+            report.put("state", state == null ? "unknown" : state);
+            report.put("time", System.currentTimeMillis());
+            if (sn != null) {
+                report.put("uid", sn.uid);
+                report.put("n", sn.name);
+                report.put("s", sn.size);
+            }
+            if (note != null && !note.isEmpty()) report.put("note", note);
+        } catch (Throwable ignored) {}
+        final String js = "window.onPurgeResult && window.onPurgeResult(" + JSONObject.quote(state == null ? "unknown" : state) + ","
+                + JSONObject.quote(token == null ? "" : token) + ","
+                + JSONObject.quote(report.toString()) + ")";
+        if (webView == null) return;
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     private void doRestore(final String idsJson) {
         try {
             JSONArray arr = new JSONArray(idsJson);
             final ArrayList<Uri> uris = new ArrayList<>();
             HashSet<Long> seen = new HashSet<>();
             JSONArray items = new JSONArray();
+            JSONArray storyBindings = new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
                 long id = arr.getLong(i);
                 if (!seen.add(id)) continue;
@@ -1757,13 +2658,27 @@ public class MainActivity extends Activity {
                 if (u == null) continue;
                 uris.add(u);
                 items.put(trashItemJson(id, id, false));
+                if (storyStore != null && (id & 1L) == 0L) {
+                    String vol = idToVol.get(id);
+                    if (vol != null && !vol.isEmpty()) {
+                        String binding = storyStore.captureBinding(vol, id >> 1, false);
+                        if (binding != null && !binding.isEmpty()) {
+                            JSONObject bo = new JSONObject(binding);
+                            bo.put("vol", vol);
+                            bo.put("raw", id >> 1);
+                            storyBindings.put(bo);
+                        }
+                    }
+                }
             }
             if (uris.isEmpty()) {
                 notifyRestore(false, idsJson, null);
                 return;
             }
+            final String bindingsJson = storyBindings.toString();
             pendingRestoreIds = idsJson;
             pendingRestoreItems = items.toString();
+            pendingRestoreBindings = bindingsJson;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -1773,6 +2688,7 @@ public class MainActivity extends Activity {
                         Log.e(TAG, "restore request failed", e);
                         pendingRestoreIds = null;
                         pendingRestoreItems = null;
+                        pendingRestoreBindings = null;
                         notifyRestore(false, idsJson, null);
                     }
                 }
@@ -1840,6 +2756,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String volumeVersionFor(String volume) {
+        if (volume == null || volume.isEmpty()) return "";
+        try {
+            String v = MediaStore.getVersion(this, volume);
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private void applyStoryBindings(String bindingsJson) {
+        if (bindingsJson == null || bindingsJson.isEmpty() || storyStore == null) return;
+        try {
+            JSONArray arr = new JSONArray(bindingsJson);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                storyStore.syncAfterMediaStateChange(o.toString(), o.optString("vol", ""), o.optLong("raw", -1L));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void bindStoryForPurge(PurgeSnapshot sn) {
+        if (sn == null || sn.video || storyStore == null) return;
+        String bound = storyStore.bindForPurge(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size,
+                sn.dateTaken, sn.dateAdded, sn.mime, sn.generationAdded, sn.generationModified, sn.volumeVersion);
+        if (bound == null || bound.isEmpty()) return;
+        int nl = bound.indexOf('\n');
+        if (nl <= 0 || nl == bound.length() - 1) return;
+        sn.storyRid = bound.substring(0, nl);
+        try {
+            sn.storyRev = Long.parseLong(bound.substring(nl + 1));
+        } catch (Throwable t) {
+            sn.storyRid = "";
+            sn.storyRev = -1L;
+        }
+    }
+
     private void notifyRestore(final boolean ok, final String idsJson, final String reportJson) {
         final String js = "window.onRestoreResult && window.onRestoreResult(" + ok + ","
                 + JSONObject.quote(idsJson == null ? "[]" : idsJson) + ","
@@ -1885,12 +2839,6 @@ public class MainActivity extends Activity {
                 long id = arr.getLong(i);
                 Uri u = uriFor(id);
                 if (u != null) uris.add(u);
-                // 成对实况：归档/移动时连同名视频一起写权限并移动
-                Long pv = liveVideoByImage.get(id);
-                if (pv != null) {
-                    Uri vu = uriFor(pv);
-                    if (vu != null) uris.add(vu);
-                }
             }
             final String safe = sanitizeTarget(album);
             if (uris.isEmpty() || safe.isEmpty()) {
@@ -1952,19 +2900,6 @@ public class MainActivity extends Activity {
                     int n = getContentResolver().update(uri, cv, null, null);
                     if (n > 0) {
                         moved++;
-                        if (!video) {
-                            // 把成对实况视频移到图片同一目录，保持后续还能配对
-                            Long pv = liveVideoByImage.get(id);
-                            if (pv != null) {
-                                Uri vuri = uriFor(pv);
-                                if (vuri != null) {
-                                    ContentValues vcv = new ContentValues();
-                                    vcv.put(MediaStore.MediaColumns.RELATIVE_PATH, target);
-                                    try { getContentResolver().update(vuri, vcv, null, null); }
-                                    catch (Throwable e) { Log.w(TAG, "move live video failed " + pv, e); }
-                                }
-                            }
-                        }
                     }
                 } catch (Throwable e) {
                     Log.w(TAG, "move failed " + id, e);
@@ -1990,19 +2925,36 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_PERM) {
+            boolean waiting = updateWaitingPermission;
+            updateWaitingPermission = false;
+            if (waiting) {
+                boolean allowed = false;
+                try { allowed = getPackageManager().canRequestPackageInstalls(); } catch (Throwable ignored) {}
+                if (allowed) {
+                    launchUpdateInstaller(updateVersion);
+                } else {
+                    notifyUpdateDownload("permission_denied", "未允许安装未知应用，无法完成更新；可稍后重新点击检查更新", updateVersion);
+                }
+            }
+            return;
+        }
         if (requestCode == REQ_TRASH) {
             final String ids = pendingTrashIds;
             final String items = pendingTrashItems;
             final String before = pendingTrashBefore;
+            final String bindings = pendingTrashBindings;
             pendingTrashIds = null;
             pendingTrashItems = null;
             pendingTrashBefore = null;
+            pendingTrashBindings = null;
             if (resultCode != RESULT_OK) {
                 notifyTrash(false, ids == null ? "[]" : ids, null);
             } else {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         String report = verifyTrashReport(items, before);
+                        applyStoryBindings(bindings);
                         notifyTrash(true, ids == null ? "[]" : ids, report);
                     }
                 }, "TrashVerify").start();
@@ -2010,17 +2962,103 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_RESTORE) {
             final String ids = pendingRestoreIds;
             final String items = pendingRestoreItems;
+            final String bindings = pendingRestoreBindings;
             pendingRestoreIds = null;
             pendingRestoreItems = null;
+            pendingRestoreBindings = null;
             if (resultCode != RESULT_OK) {
                 notifyRestore(false, ids == null ? "[]" : ids, null);
             } else {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         String report = verifyRestoreReport(items);
+                        applyStoryBindings(bindings);
                         notifyRestore(true, ids == null ? "[]" : ids, report);
                     }
                 }, "RestoreVerify").start();
+            }
+        } else if (requestCode == REQ_PURGE) {
+            final PurgeSnapshot sn;
+            synchronized (purgeLock) {
+                sn = pendingPurge;
+                pendingPurge = null;
+            }
+            if (sn == null) {
+                notifyPurge("unknown", "", null, "应用状态已变化，无法确认彻底删除结果，请重新读取系统回收站核对");
+            } else if (resultCode != RESULT_OK) {
+                notifyPurge("cancelled", sn.token, sn, "系统未允许或已取消，未执行彻底删除");
+            } else {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        String state = verifyAfterPurge(sn);
+                        if ("deleted".equals(state) && !sn.video && storyStore != null) {
+                            storyStore.forgetDeleted(sn.volume, sn.rawId, sn.relPath, sn.name, sn.size,
+                                    sn.dateTaken, sn.dateAdded, sn.mime, sn.generationAdded,
+                                    sn.generationModified, sn.volumeVersion,
+                                    sn.storyRid == null ? "" : sn.storyRid, sn.storyRev);
+                        }
+                        String note;
+                        if ("deleted".equals(state)) note = "系统已确认请求，媒体库当前查不到这一项";
+                        else if ("stillTrashed".equals(state)) note = "系统已返回，但这一项仍在系统回收站";
+                        else if ("exists".equals(state)) note = "系统已返回，但这一项仍在相册中";
+                        else note = "已收到系统返回，但无法核对当前状态，请重新读取系统回收站核对";
+                        notifyPurge(state, sn.token, sn, note);
+                    }
+                }, "PurgeVerify").start();
+            }
+        } else if (requestCode == REQ_PURGE_BATCH) {
+            final List<PurgeSnapshot> batch;
+            final String bt;
+            synchronized (purgeLock) {
+                batch = pendingBatch;
+                bt = pendingBatchToken;
+                pendingBatch = null;
+                pendingBatchToken = "";
+            }
+            if (batch == null || batch.isEmpty()) {
+                notifyPurgeBatchState("unknown", bt, "应用状态已变化，无法确认彻底删除结果，请重新读取系统回收站核对");
+            } else if (resultCode != RESULT_OK) {
+                notifyPurgeBatchState("cancelled", bt, "系统未允许或已取消，未执行彻底删除");
+            } else {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        int deleted = 0, still = 0, exists = 0, unknown = 0;
+                        JSONArray rows = new JSONArray();
+                        for (int i = 0; i < batch.size(); i++) {
+                            PurgeSnapshot sn = batch.get(i);
+                            String st = verifyAfterPurge(sn);
+                            if ("deleted".equals(st)) {
+                                deleted++;
+                                if (!sn.video && storyStore != null) storyStore.forgetDeleted(sn.volume, sn.rawId,
+                                        sn.relPath, sn.name, sn.size, sn.dateTaken, sn.dateAdded, sn.mime,
+                                        sn.generationAdded, sn.generationModified, sn.volumeVersion,
+                                        sn.storyRid == null ? "" : sn.storyRid, sn.storyRev);
+                            }
+                            else if ("stillTrashed".equals(st)) still++;
+                            else if ("exists".equals(st)) exists++;
+                            else unknown++;
+                            try {
+                                JSONObject o = new JSONObject();
+                                o.put("uid", sn.uid);
+                                o.put("n", sn.name);
+                                o.put("s", sn.size);
+                                o.put("state", st);
+                                rows.put(o);
+                            } catch (Throwable ignored) {}
+                        }
+                        JSONObject report = new JSONObject();
+                        try {
+                            report.put("total", batch.size());
+                            report.put("deleted", deleted);
+                            report.put("stillTrashed", still);
+                            report.put("exists", exists);
+                            report.put("unknown", unknown);
+                            report.put("items", rows);
+                            report.put("note", "系统已返回；按媒体库重查结果统计，不代表已释放空间");
+                        } catch (Throwable ignored) {}
+                        notifyPurgeBatch("completed", bt, report);
+                    }
+                }, "PurgeBatchVerify").start();
             }
         } else if (requestCode == REQ_MOVE) {
             final String ids = pendingMoveIds;
@@ -2584,6 +3622,185 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String normalizeUpdateVersion(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        return s;
+    }
+
+    private static int[] updateVersionParts(String raw) {
+        String s = normalizeUpdateVersion(raw);
+        if (s.isEmpty() || !s.matches("\\d+(\\.\\d+)*")) return null;
+        String[] ps = s.split("\\.");
+        int[] out = new int[ps.length];
+        try {
+            for (int i = 0; i < ps.length; i++) out[i] = Integer.parseInt(ps[i]);
+        } catch (Throwable t) {
+            return null;
+        }
+        return out;
+    }
+
+    private static int compareUpdateVersions(String a, String b) {
+        int[] x = updateVersionParts(a), y = updateVersionParts(b);
+        if (x == null || y == null) return 0;
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            int xi = i < x.length ? x[i] : 0;
+            int yi = i < y.length ? y[i] : 0;
+            if (xi != yi) return xi < yi ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private String currentVersionName() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static boolean updateUrlAllowed(String url, boolean initial) {
+        if (url == null) return false;
+        if (initial) return url.startsWith(UPDATE_DOWNLOAD_PREFIX);
+        try {
+            URL u = new URL(url);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.US);
+            return host.equals("github.com") || host.endsWith(".github.com")
+                    || host.endsWith(".githubusercontent.com");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String normalizeUpdateSha(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (s.startsWith("sha256:")) s = s.substring(7);
+        if (s.length() != 64) return "";
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "";
+        }
+        return s;
+    }
+
+    private static String sha256Hex(File file) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private void notifyUpdateDownload(final String state, final String message, final String version, final int percent) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("state", state == null ? "" : state);
+            o.put("message", message == null ? "" : message);
+            o.put("version", version == null ? "" : version);
+            if (percent >= 0) o.put("percent", percent);
+            final String js = "window.onUpdateDownload && window.onUpdateDownload(" + JSONObject.quote(o.toString()) + ")";
+            final WebView wv = webView;
+            if (wv == null) return;
+            wv.post(new Runnable() {
+                @Override public void run() {
+                    try { if (webView != null) webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void notifyUpdateDownload(String state, String message, String version) {
+        notifyUpdateDownload(state, message, version, -1);
+    }
+
+    private String updateSignerDigest(PackageInfo pi) {
+        try {
+            if (pi == null || pi.signingInfo == null) return "";
+            Signature[] sigs = pi.signingInfo.getApkContentsSigners();
+            if (sigs == null || sigs.length == 0) return "";
+            ArrayList<String> hexes = new ArrayList<>();
+            for (Signature sig : sigs) {
+                if (sig == null) continue;
+                byte[] md = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray());
+                StringBuilder sb = new StringBuilder();
+                for (byte b : md) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+                hexes.add(sb.toString());
+            }
+            Collections.sort(hexes);
+            return String.join(",", hexes);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String verifyUpdateApk(File apk, String expectedVersion) {
+        if (apk == null || !apk.exists() || apk.length() <= 0) return "安装包文件不存在";
+        try {
+            PackageManager pm = getPackageManager();
+            PackageInfo cur = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            PackageInfo arc = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
+            if (arc == null) return "安装包无法解析";
+            if (!getPackageName().equals(arc.packageName)) return "安装包不是本应用";
+            if (arc.getLongVersionCode() <= cur.getLongVersionCode()) return "安装包版本不高于当前版本";
+            String expected = normalizeUpdateVersion(expectedVersion);
+            if (!expected.isEmpty() && !expected.equals(normalizeUpdateVersion(arc.versionName))) return "安装包版本与更新信息不一致";
+            String a = updateSignerDigest(cur), b = updateSignerDigest(arc);
+            if (a.isEmpty() || b.isEmpty() || !a.equals(b)) return "安装包签名与当前应用不一致，无法覆盖安装";
+            return "";
+        } catch (Throwable t) {
+            return "安装包校验失败";
+        }
+    }
+
+    private void launchUpdateInstaller(final String ver) {
+        final String version = ver == null ? "" : ver;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (!getPackageManager().canRequestPackageInstalls()) {
+                        updateWaitingPermission = true;
+                        updateInstallLaunched = false;
+                        notifyUpdateDownload("permission", "请在系统设置中允许“遇影”安装未知应用，返回后将继续", version);
+                        Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                        startActivityForResult(i, REQ_INSTALL_PERM);
+                        return;
+                    }
+                    if (!version.equals(updateVerifiedVersion) || updateApkFile == null
+                            || !updateApkFile.isFile() || updateApkFile.length() <= 0) {
+                        notifyUpdateDownload("error", "安装包状态已失效，请重新检查更新", version);
+                        return;
+                    }
+                    Uri uri = UpdateApkProvider.apkUri();
+                    Intent install = new Intent(Intent.ACTION_VIEW);
+                    install.setDataAndType(uri, UPDATE_APK_MIME);
+                    install.setClipData(ClipData.newRawUri("apk", uri));
+                    install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(install);
+                    updateWaitingPermission = false;
+                    updateInstallLaunched = true;
+                    notifyUpdateDownload("installing", "已打开系统安装界面，请点击“安装”完成更新", version);
+                } catch (Throwable t) {
+                    updateWaitingPermission = false;
+                    notifyUpdateDownload("error", "无法打开系统安装界面，请尝试手动安装", version);
+                }
+            }
+        });
+    }
+
     private String reverseGeocodeBigData(double lat, double lng) {
         try {
             String url = String.format(Locale.US,
@@ -3118,9 +4335,346 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ---------- bridge ----------
+    // ---------- postcard ----------
+
+    private WebResourceResponse servePostcardPreview(Uri uri) {
+        try {
+            java.util.List<String> segs = uri.getPathSegments();
+            if (segs == null || segs.size() != 2 || !"pc".equals(segs.get(0))) return notFound();
+            long token = Long.parseLong(segs.get(1));
+            File file;
+            synchronized (postcardLock) {
+                if (postcardTicket == null || postcardTicket.token != token || postcardFile == null) return notFound();
+                if (!postcardGuard.isCurrent(postcardTicket)) return notFound();
+                file = postcardFile;
+            }
+            if (!file.isFile() || !PostcardFiles.isOwnFileName(file.getName())) return notFound();
+            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            WebResourceResponse resp = new WebResourceResponse("image/jpeg", null, in);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("X-Content-Type-Options", "nosniff");
+            resp.setResponseHeaders(headers);
+            return resp;
+        } catch (Throwable t) {
+            return notFound();
+        }
+    }
+
+    private void deliverPostcardResult(final String json) {
+        if (webView == null) return;
+        final String js = "window.onPostcardResult && window.onPostcardResult(" + JSONObject.quote(json) + ")";
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { if (webView != null) webView.evaluateJavascript(js, null); }
+                catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private String postcardIdentity(long id) {
+        String vol = idToVol.get(id);
+        String path = idToPath.get(id);
+        String name = idToName.get(id);
+        Long size = idToSize.get(id);
+        Long date = idToDate.get(id);
+        Integer type = idToType.get(id);
+        String mime = idToMime.get(id);
+        return id + "|" + (vol == null ? "" : vol) + "|" + (path == null ? "" : path)
+                + "|" + (name == null ? "" : name) + "|" + (size == null ? -1L : size.longValue())
+                + "|" + (date == null ? -1L : date.longValue())
+                + "|" + (type == null ? "" : type.toString())
+                + "|" + (mime == null ? "" : mime);
+    }
+
+    private Uri postcardSourceUri(long id) {
+        if (id <= 0L || (id & 1L) != 0L) return null;
+        Integer type = idToType.get(id);
+        String mime = idToMime.get(id);
+        String vol = idToVol.get(id);
+        if (type == null || type.intValue() != 1 || mime == null || !mime.startsWith("image/")) return null;
+        // 模块只允许 external 卷的图片 URI；其他卷明确拒绝，避免用错 ID 取到另一卷的照片。
+        if (vol == null || !(vol.equals("external") || vol.equals("external_primary"))) return null;
+        if (!idToVol.containsKey(id) || !idToPath.containsKey(id) || !idToName.containsKey(id)
+                || !idToSize.containsKey(id) || !idToDate.containsKey(id)) return null;
+        Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id >> 1);
+        return PostcardPhotos.isAllowedUri(uri) ? uri : null;
+    }
+
+    private void postcardFail(String callbackId, long pageGen, String code, String message, long token) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("callbackId", callbackId == null ? "" : callbackId);
+            o.put("pageGen", pageGen);
+            o.put("token", token);
+            o.put("code", code == null ? "postcard_error" : code);
+            o.put("message", message == null ? "明信片生成失败，请重试" : message);
+            deliverPostcardResult(o.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    private void postcardPrepare(final long assetId, final String payloadJson, final String callbackId, final long pageGen) {
+        try {
+            if (pageGen <= 0L) { postcardFail(callbackId, pageGen, "bad_spec", "明信片请求已失效", 0L); return; }
+            final Uri uri = postcardSourceUri(assetId);
+            if (uri == null) { postcardFail(callbackId, pageGen, "bad_source", "照片不在可用索引中，请返回相册刷新", 0L); return; }
+            JSONObject req = new JSONObject(payloadJson == null ? "" : payloadJson);
+            PostcardTemplate tpl = PostcardTemplate.fromId(req.optString("template", "today"));
+            if (tpl == null) { postcardFail(callbackId, pageGen, "bad_spec", "不支持的明信片样式", 0L); return; }
+            final PostcardSpec spec = PostcardSpec.builder(tpl)
+                    .caption(req.optString("caption", ""))
+                    .year(req.optString("year", ""))
+                    .showYear(req.optBoolean("showYear", true))
+                    .fullDate(req.optString("fullDate", ""))
+                    .sourceLabel(req.optString("sourceLabel", "那年今日"))
+                    .city(req.optString("city", ""))
+                    .showLocation(req.optBoolean("showLocation", false))
+                    .time(req.optString("time", ""))
+                    .build();
+            final String identity = postcardIdentity(assetId);
+            final PostcardJobGuard.Ticket ticket;
+            final File out;
+            synchronized (postcardLock) {
+                if (postcardGuard.isBusy()) {
+                    postcardFail(callbackId, pageGen, "busy", "正在生成，请稍候", 0L);
+                    return;
+                }
+                ticket = postcardGuard.begin(pageGen, identity, PostcardTemplate.VERSION);
+                if (ticket == null) {
+                    postcardFail(callbackId, pageGen, "busy", "正在生成，请稍候", 0L);
+                    return;
+                }
+                try {
+                    out = PostcardFiles.newTempFile(getCacheDir(), PostcardFiles.Format.JPEG);
+                } catch (PostcardException e) {
+                    postcardGuard.finish(ticket);
+                    postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+                    return;
+                }
+                postcardTicket = ticket;
+                postcardFile = out;
+                postcardAssetId = assetId;
+            }
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    Bitmap photo = null;
+                    Bitmap card = null;
+                    try {
+                        photo = PostcardPhotos.decode(getContentResolver(), uri);
+                        if (!postcardGuard.isCurrent(ticket)) return;
+                        card = PostcardRenderer.render(spec, photo);
+                        if (!postcardGuard.isCurrent(ticket)) return;
+                        PostcardFiles.encode(card, out, PostcardFiles.Format.JPEG);
+                        if (!postcardGuard.isCurrent(ticket)) {
+                            PostcardFiles.discard(getCacheDir(), out);
+                            return;
+                        }
+                        JSONObject o = new JSONObject();
+                        o.put("ok", true);
+                        o.put("op", "prepare");
+                        o.put("callbackId", callbackId == null ? "" : callbackId);
+                        o.put("pageGen", pageGen);
+                        o.put("token", ticket.token);
+                        o.put("assetId", assetId);
+                        o.put("tokenValue", ticket.token);
+                        o.put("url", "https://postcard.local/pc/" + ticket.token);
+                        o.put("width", card.getWidth());
+                        o.put("height", card.getHeight());
+                        deliverPostcardResult(o.toString());
+                    } catch (PostcardException e) {
+                        synchronized (postcardLock) {
+                            if (postcardTicket == ticket) {
+                                postcardGuard.finish(ticket);
+                                postcardTicket = null;
+                                postcardFile = null;
+                            }
+                            PostcardFiles.discard(getCacheDir(), out);
+                        }
+                        postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+                    } catch (Throwable t) {
+                        synchronized (postcardLock) {
+                            if (postcardTicket == ticket) {
+                                postcardGuard.finish(ticket);
+                                postcardTicket = null;
+                                postcardFile = null;
+                            }
+                            PostcardFiles.discard(getCacheDir(), out);
+                        }
+                        postcardFail(callbackId, pageGen, "render_failed", "明信片生成失败，请重试", 0L);
+                    } finally {
+                        if (card != null) card.recycle();
+                        if (photo != null) photo.recycle();
+                    }
+                }
+            }, "postcard-render").start();
+        } catch (PostcardException e) {
+            postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+        } catch (Throwable t) {
+            postcardFail(callbackId, pageGen, "bad_spec", "明信片内容格式有误", 0L);
+        }
+    }
+
+    private void postcardShare(final long token, final String callbackId, final long pageGen) {
+        final PostcardJobGuard.Ticket ticket;
+        final File file;
+        final Intent chooser;
+        synchronized (postcardLock) {
+            if (postcardTicket == null || postcardTicket.token != token || postcardFile == null
+                    || !postcardGuard.isCurrent(postcardTicket)) {
+                postcardFail(callbackId, pageGen, "stale", "明信片已失效，请重新生成", 0L);
+                return;
+            }
+            ticket = postcardTicket;
+            file = postcardFile;
+        }
+        try {
+            chooser = PostcardSharer.buildChooser(file);
+        } catch (PostcardException e) {
+            postcardFail(callbackId, pageGen, e.code, e.getMessage(), 0L);
+            return;
+        } catch (Throwable t) {
+            postcardFail(callbackId, pageGen, "share_failed", "暂时无法打开系统分享", 0L);
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    startActivity(chooser);
+                    synchronized (postcardLock) {
+                        if (postcardTicket == ticket) {
+                            postcardGuard.finish(ticket);
+                            postcardTicket = null;
+                            postcardFile = null;
+                        }
+                    }
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("ok", true);
+                        o.put("op", "share");
+                        o.put("callbackId", callbackId == null ? "" : callbackId);
+                        o.put("pageGen", pageGen);
+                        o.put("token", token);
+                        deliverPostcardResult(o.toString());
+                    } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    postcardFail(callbackId, pageGen, "share_failed", "暂时无法打开系统分享", 0L);
+                }
+            }
+        });
+    }
+
+    private void postcardCancel(long token) {
+        synchronized (postcardLock) {
+            if (postcardTicket == null) return;
+            if (token > 0L && postcardTicket.token != token) return;
+            PostcardJobGuard.Ticket t = postcardTicket;
+            File f = postcardFile;
+            postcardTicket = null;
+            postcardFile = null;
+            postcardAssetId = 0L;
+            postcardGuard.cancel();
+            if (t != null && f != null) PostcardFiles.discard(getCacheDir(), f);
+        }
+    }
+
+    private void deliverStoryResult(final String json) {
+        if (webView == null) return;
+        final String js = "window.onStoryResult && window.onStoryResult(" + JSONObject.quote(json) + ")";
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { if (webView != null) webView.evaluateJavascript(js, null); }
+                catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private boolean storyTargetInIndex(JSONObject req) {
+        try {
+            long id = req.optLong("id", 0L);
+            if (id <= 0 || (id & 1L) != 0) return false;
+            if (!idToVol.containsKey(id) || !idToPath.containsKey(id)
+                    || !idToName.containsKey(id) || !idToSize.containsKey(id)
+                    || !idToDate.containsKey(id)) return false;
+            Long size = idToSize.get(id);
+            Long date = idToDate.get(id);
+            if (size == null || date == null) return false;
+            String vol = idToVol.get(id);
+            String path = idToPath.get(id);
+            String name = idToName.get(id);
+            if (vol == null || path == null || name == null) return false;
+            return vol.equals(req.optString("vol", ""))
+                    && path.equals(req.optString("p", ""))
+                    && name.equals(req.optString("n", ""))
+                    && size.longValue() == req.optLong("s", -1L)
+                    && date.longValue() == req.optLong("d", -1L);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     private class Bridge {
+        @JavascriptInterface
+        public String postcardTemplates() {
+            try {
+                JSONArray arr = new JSONArray();
+                for (PostcardTemplate t : PostcardTemplate.values()) {
+                    JSONObject o = new JSONObject();
+                    o.put("id", t.id);
+                    o.put("name", t.displayName);
+                    o.put("version", PostcardTemplate.VERSION);
+                    arr.put(o);
+                }
+                return arr.toString();
+            } catch (Throwable t) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public void postcardPrepare(long assetId, String payloadJson, String callbackId, long pageGen) {
+            MainActivity.this.postcardPrepare(assetId, payloadJson, callbackId, pageGen);
+        }
+
+        @JavascriptInterface
+        public void postcardShare(long token, String callbackId, long pageGen) {
+            MainActivity.this.postcardShare(token, callbackId, pageGen);
+        }
+
+        @JavascriptInterface
+        public void postcardCancel(long token) {
+            MainActivity.this.postcardCancel(token);
+        }
+
+        @JavascriptInterface
+        public void storyRequest(String requestJson) {
+            if (storyStore == null) return;
+            JSONObject req = null;
+            try { req = new JSONObject(requestJson == null ? "" : requestJson); }
+            catch (Throwable ignored) {}
+            if (req == null || !storyTargetInIndex(req)) {
+                try {
+                    JSONObject res = new JSONObject();
+                    if (req != null) {
+                        res.put("reqId", req.optString("reqId", ""));
+                        res.put("op", req.optString("op", ""));
+                        res.put("id", req.optLong("id", 0L));
+                        res.put("gen", req.optLong("gen", 0L));
+                    }
+                    res.put("ok", false);
+                    res.put("status", "unavailable");
+                    res.put("message", "照片已不在当前索引中，请刷新相册后重试");
+                    deliverStoryResult(res.toString());
+                } catch (Throwable ignored) {}
+                return;
+            }
+            storyStore.handleAsync(requestJson, new StoryStore.Callback() {
+                @Override public void onResult(final String json) {
+                    deliverStoryResult(json);
+                }
+            });
+        }
+
         @JavascriptInterface
         public String getState() {
             try {
@@ -3196,15 +4750,44 @@ public class MainActivity extends Activity {
             try {
                 String meta = liveMetaFor(id);
                 if (meta == null || meta.isEmpty()) return "";
-                String[] p = meta.split(":");
-                if (p.length != 2) return "";
                 JSONObject o = new JSONObject();
                 o.put("live", true);
-                o.put("size", Long.parseLong(p[1]));
+                if (meta.startsWith("vid:")) {
+                    long vid;
+                    try { vid = Long.parseLong(meta.substring(4)); } catch (Throwable t) { return ""; }
+                    boolean headOk = Boolean.TRUE.equals(liveHeadOk.get(id));
+                    if (headOk) scheduleLiveCacheConfirm(id, vid);
+                    Long sz = idToSize.get(vid);
+                    o.put("size", sz == null ? 0L : sz.longValue());
+                    o.put("source", "paired");
+                    o.put("companionId", vid);
+                } else {
+                    String[] p = meta.split(":");
+                    if (p.length != 2) return "";
+                    o.put("size", Long.parseLong(p[1]));
+                    o.put("source", "embedded");
+                }
                 return o.toString();
             } catch (Throwable t) {
                 return "";
             }
+        }
+
+        @JavascriptInterface
+        public void setLiveCacheEnabled(boolean on) {
+            getSharedPreferences("live_cache", MODE_PRIVATE).edit().putBoolean("enabled", on).apply();
+            liveCacheEnabledField = on;
+            if (!on) clearLiveCacheForPermission();
+        }
+
+        @JavascriptInterface
+        public String liveCacheHits() {
+            return liveCacheHitsJson();
+        }
+
+        @JavascriptInterface
+        public void liveCacheFinish(long token) {
+            finishLiveCache(token);
         }
 
         @JavascriptInterface
@@ -3241,6 +4824,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void restoreTrash(String idsJson) {
             doRestore(idsJson);
+        }
+
+        @JavascriptInterface
+        public void deleteTrash(String token) {
+            doPurge(token);
+        }
+
+        @JavascriptInterface
+        public void deleteTrashBatch(String token) {
+            doPurgeBatch(token);
         }
 
         @JavascriptInterface
@@ -3381,6 +4974,295 @@ public class MainActivity extends Activity {
             catch (Throwable t) { return ""; }
         }
 
+        private void notifyUpdateCheck(JSONObject res) {
+            try {
+                final String js = "window.onUpdateCheck && window.onUpdateCheck(" + JSONObject.quote(res.toString()) + ")";
+                if (webView == null) return;
+                webView.post(new Runnable() {
+                    @Override public void run() {
+                        try { if (webView != null) webView.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void checkUpdate(final boolean manual) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    JSONObject res = new JSONObject();
+                    try {
+                        String cur = currentVersionName();
+                        res.put("ok", false);
+                        res.put("current", cur);
+                        res.put("manual", manual);
+                        if (updateChecking) {
+                            res.put("error", "正在检查更新，请稍候");
+                            notifyUpdateCheck(res);
+                            return;
+                        }
+                        updateChecking = true;
+                        try {
+                            String body = httpGetText(UPDATE_RELEASES_API, 10000);
+                            if (body == null || body.isEmpty()) {
+                                res.put("error", "无法连接更新服务器，请检查网络后重试");
+                                notifyUpdateCheck(res);
+                                return;
+                            }
+                            JSONArray arr = new JSONArray(body);
+                            String bestVer = "", bestUrl = "";
+                            long bestSize = 0;
+                            String bestNotes = "", bestPublished = "";
+                            String bestSha = "";
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject rel = arr.optJSONObject(i);
+                                if (rel == null || rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue;
+                                String tag = rel.optString("tag_name", "").trim();
+                                String ver = normalizeUpdateVersion(tag);
+                                if (updateVersionParts(ver) == null) continue;
+                                JSONArray assets = rel.optJSONArray("assets");
+                                if (assets == null) continue;
+                                JSONObject chosen = null, only = null;
+                                int apkCount = 0;
+                                String verLower = ver.toLowerCase(Locale.US);
+                                for (int j = 0; j < assets.length(); j++) {
+                                    JSONObject a = assets.optJSONObject(j);
+                                    if (a == null) continue;
+                                    String name = a.optString("name", "");
+                                    if (!name.toLowerCase(Locale.US).endsWith(".apk")) continue;
+                                    apkCount++;
+                                    only = a;
+                                    if (name.toLowerCase(Locale.US).contains("v" + verLower)) {
+                                        chosen = a;
+                                        break;
+                                    }
+                                }
+                                if (chosen == null && apkCount == 1) chosen = only;
+                                if (chosen == null) continue;
+                                String url = chosen.optString("browser_download_url", "");
+                                if (!url.startsWith(UPDATE_DOWNLOAD_PREFIX)) continue;
+                                if (bestVer.isEmpty() || compareUpdateVersions(ver, bestVer) > 0) {
+                                    bestVer = ver;
+                                    bestUrl = url;
+                                    bestSize = chosen.optLong("size", 0);
+                                    bestNotes = rel.isNull("body") ? "" : rel.optString("body", "");
+                                    bestPublished = rel.isNull("published_at") ? "" : rel.optString("published_at", "");
+                                    bestSha = normalizeUpdateSha(chosen.optString("digest", ""));
+                                }
+                            }
+                            if (bestVer.isEmpty()) {
+                                res.put("ok", true);
+                                res.put("available", false);
+                                res.put("latest", "");
+                                notifyUpdateCheck(res);
+                                return;
+                            }
+                            boolean available = compareUpdateVersions(bestVer, cur) > 0;
+                            res.put("ok", true);
+                            res.put("available", available);
+                            res.put("latest", bestVer);
+                            res.put("notes", bestNotes.length() > 4000 ? bestNotes.substring(0, 4000) : bestNotes);
+                            res.put("published", bestPublished);
+                            if (available) {
+                                res.put("version", bestVer);
+                                res.put("size", bestSize);
+                                updateVersion = bestVer;
+                                updateApkUrl = bestUrl;
+                                updateAssetSize = bestSize;
+                                updateSha256 = bestSha;
+                            }
+                            notifyUpdateCheck(res);
+                        } finally {
+                            updateChecking = false;
+                        }
+                    } catch (Throwable t) {
+                        updateChecking = false;
+                        try {
+                            res.put("ok", false);
+                            res.put("error", "更新信息解析失败，请稍后重试");
+                            notifyUpdateCheck(res);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }, "UpdateCheck").start();
+        }
+
+        @JavascriptInterface
+        public void downloadUpdate() {
+            final String ver = updateVersion;
+            final String url = updateApkUrl;
+            final String cur = currentVersionName();
+            final long assetSize = updateAssetSize;
+            final String assetSha = updateSha256 == null ? "" : updateSha256;
+            if (ver == null || ver.isEmpty() || url == null || !url.startsWith(UPDATE_DOWNLOAD_PREFIX) || compareUpdateVersions(ver, cur) <= 0) {
+                notifyUpdateDownload("error", "更新信息已失效，请重新检查更新", "");
+                return;
+            }
+            if (updateDownloading) return;
+            File verifiedFile = UpdateApkProvider.apkFile(MainActivity.this);
+            if (ver.equals(updateVerifiedVersion) && verifiedFile.isFile() && verifiedFile.length() > 0
+                    && (assetSha.isEmpty() || assetSha.equals(sha256Hex(verifiedFile)))
+                    && verifyUpdateApk(verifiedFile, ver).isEmpty()) {
+                updateApkFile = verifiedFile;
+                launchUpdateInstaller(ver);
+                return;
+            }
+            updateDownloading = true;
+            updateVerifiedVersion = "";
+            updateInstallLaunched = false;
+            updateWaitingPermission = false;
+            updateApkFile = null;
+            notifyUpdateDownload("downloading", "正在下载更新…", ver, -1);
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    File part = null;
+                    HttpURLConnection active = null;
+                    try {
+                        File dir = new File(getFilesDir(), "updates");
+                        if (!dir.exists() && !dir.mkdirs()) {
+                            notifyUpdateDownload("error", "无法创建更新目录", ver);
+                            return;
+                        }
+                        File outFile = new File(dir, UpdateApkProvider.APK_NAME);
+                        part = new File(dir, UpdateApkProvider.APK_NAME + ".part");
+                        if (part.exists()) part.delete();
+                        long need = assetSize > 0 ? assetSize : 0L;
+                        if (need > 0 && dir.getUsableSpace() > 0 && dir.getUsableSpace() < need + 4L * 1024L * 1024L) {
+                            notifyUpdateDownload("error", "存储空间不足，无法下载更新", ver);
+                            return;
+                        }
+                        String current = url;
+                        int hops = 0;
+                        while (true) {
+                            if (!updateUrlAllowed(current, hops == 0)) {
+                                notifyUpdateDownload("error", "更新下载地址不安全，已取消", ver);
+                                return;
+                            }
+                            URL u = new URL(current);
+                            HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                            active = c;
+                            c.setInstanceFollowRedirects(false);
+                            c.setConnectTimeout(15000);
+                            c.setReadTimeout(25000);
+                            c.setUseCaches(false);
+                            c.setRequestProperty("Accept", "application/octet-stream");
+                            c.setRequestProperty("Accept-Encoding", "identity");
+                            c.setRequestProperty("User-Agent", "YuyingUpdater/" + cur);
+                            int code = c.getResponseCode();
+                            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                                String loc = c.getHeaderField("Location");
+                                c.disconnect();
+                                active = null;
+                                if (loc == null || loc.isEmpty() || hops >= 5) {
+                                    notifyUpdateDownload("error", "下载跳转异常，请稍后重试", ver);
+                                    return;
+                                }
+                                hops++;
+                                current = new URL(u, loc).toString();
+                                continue;
+                            }
+                            if (code != 200) {
+                                c.disconnect();
+                                active = null;
+                                notifyUpdateDownload("error", "下载地址返回错误（" + code + "）", ver);
+                                return;
+                            }
+                            long cl = -1L;
+                            try { cl = c.getContentLengthLong(); } catch (Throwable ignored) {}
+                            if (assetSize > 0 && cl > 0 && cl != assetSize) {
+                                c.disconnect();
+                                active = null;
+                                notifyUpdateDownload("error", "安装包大小与发布信息不一致", ver);
+                                return;
+                            }
+                            long total = cl > 0 ? cl : (assetSize > 0 ? assetSize : -1L);
+                            long written = 0L;
+                            int lastPct = -1;
+                            long lastEmit = 0L;
+                            long startAt = SystemClock.uptimeMillis();
+                            try (InputStream in = c.getInputStream();
+                                 OutputStream os = new FileOutputStream(part)) {
+                                byte[] buf = new byte[16 * 1024];
+                                int n;
+                                while ((n = in.read(buf)) != -1) {
+                                    if (n == 0) continue;
+                                    os.write(buf, 0, n);
+                                    written += n;
+                                    long now = SystemClock.uptimeMillis();
+                                    if (written > 200L * 1024L * 1024L || (total > 0 && written > total)) {
+                                        notifyUpdateDownload("error", "下载内容超过预期大小，已取消", ver);
+                                        return;
+                                    }
+                                    if (now - startAt > 10L * 60L * 1000L) {
+                                        notifyUpdateDownload("error", "下载超时，请检查网络后重试", ver);
+                                        return;
+                                    }
+                                    if (total > 0) {
+                                        int pct = (int) Math.min(100L, written * 100L / total);
+                                        if (pct != lastPct && (now - lastEmit >= 120L || pct == 100)) {
+                                            lastPct = pct;
+                                            lastEmit = now;
+                                            notifyUpdateDownload("downloading", "正在下载更新 " + pct + "%", ver, pct);
+                                        }
+                                    } else if (now - lastEmit >= 800L) {
+                                        lastEmit = now;
+                                        notifyUpdateDownload("downloading", "正在下载更新…已下载 " + (written / 1024L) + " KB", ver, -1);
+                                    }
+                                }
+                                os.flush();
+                            } finally {
+                                c.disconnect();
+                                active = null;
+                            }
+                            if (written <= 0) {
+                                notifyUpdateDownload("error", "下载内容为空，请稍后重试", ver);
+                                return;
+                            }
+                            if (total > 0 && written != total) {
+                                notifyUpdateDownload("error", "下载未完成，请检查网络后重试", ver);
+                                return;
+                            }
+                            break;
+                        }
+                        notifyUpdateDownload("verifying", "下载完成，正在校验安装包…", ver);
+                        if (part.length() <= 0 || (assetSize > 0 && part.length() != assetSize)) {
+                            notifyUpdateDownload("error", "安装包大小校验失败，请重新下载", ver);
+                            return;
+                        }
+                        if (!assetSha.isEmpty()) {
+                            String actual = sha256Hex(part);
+                            if (!assetSha.equals(actual)) {
+                                notifyUpdateDownload("error", "安装包完整性校验失败，请重新下载", ver);
+                                return;
+                            }
+                        }
+                        if (outFile.exists()) outFile.delete();
+                        if (!part.renameTo(outFile)) {
+                            notifyUpdateDownload("error", "无法保存安装包，请重试", ver);
+                            return;
+                        }
+                        String bad = verifyUpdateApk(outFile, ver);
+                        if (!bad.isEmpty()) {
+                            try { outFile.delete(); } catch (Throwable ignored) {}
+                            notifyUpdateDownload("error", bad, ver);
+                            return;
+                        }
+                        updateApkFile = outFile;
+                        updateVerifiedVersion = ver;
+                        launchUpdateInstaller(ver);
+                    } catch (Throwable t) {
+                        try { if (active != null) active.disconnect(); } catch (Throwable ignored) {}
+                        notifyUpdateDownload("error", "更新下载失败，请检查网络后重试", ver);
+                    } finally {
+                        if (part != null && part.exists()) {
+                            try { part.delete(); } catch (Throwable ignored) {}
+                        }
+                        updateDownloading = false;
+                    }
+                }
+            }, "UpdateDownload").start();
+        }
+
         @JavascriptInterface
         public void setKeepAwake(final boolean on) {
             keepAwake = on;
@@ -3426,6 +5308,57 @@ public class MainActivity extends Activity {
         }
 
          @JavascriptInterface
+         public boolean copyText(final String text) {
+             if (text == null) return false;
+             final String value = text;
+             final boolean[] ok = { false };
+             final Runnable write = new Runnable() {
+                 @Override public void run() {
+                     try {
+                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                         if (cm != null) {
+                             cm.setPrimaryClip(ClipData.newPlainText("遇影", value));
+                             ok[0] = true;
+                         }
+                     } catch (Throwable ignored) {}
+                 }
+             };
+             try {
+                 if (Looper.myLooper() == Looper.getMainLooper()) {
+                     write.run();
+                 } else {
+                     final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                     runOnUiThread(new Runnable() {
+                         @Override public void run() {
+                             try { write.run(); } finally { latch.countDown(); }
+                         }
+                     });
+                     latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                 }
+             } catch (Throwable ignored) {}
+             return ok[0];
+         }
+
+         @JavascriptInterface
+         public void openExternalUrl(final String url) {
+             if (url == null) return;
+             final String u = url.trim();
+             if (!u.equals("https://github.com/woodennelly-pixel/album-cleaner") && !u.equals("https://github.com/woodennelly-pixel/album-cleaner/")) return;
+             runOnUiThread(new Runnable() {
+                 @Override public void run() {
+                     try {
+                         Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                         i.addCategory(Intent.CATEGORY_BROWSABLE);
+                         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                         startActivity(i);
+                     } catch (Throwable t) {
+                         Toast.makeText(MainActivity.this, "无法打开链接，请稍后重试", Toast.LENGTH_SHORT).show();
+                     }
+                 }
+             });
+         }
+
+         @JavascriptInterface
          public void haptic(int ms) {
              try {
                  if (ms <= 0) return;
@@ -3459,6 +5392,14 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         applyKeepAwake();
+        if (updateWaitingPermission && !updateInstallLaunched) {
+            try {
+                if (getPackageManager().canRequestPackageInstalls()) {
+                    updateWaitingPermission = false;
+                    launchUpdateInstaller(updateVersion);
+                }
+            } catch (Throwable ignored) {}
+        }
         try {
             if (webView != null) webView.post(new Runnable() { @Override public void run() { try { webView.evaluateJavascript("window.onAppResume && window.onAppResume()", null); } catch (Throwable ignored) {} } });
         } catch (Throwable ignored) {}
@@ -3467,6 +5408,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        trashEpoch.incrementAndGet();
         lastVideoBackUp = 0;
         Dialog vd = videoDialog;
         if (vd != null) {
@@ -3498,6 +5440,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         scanCancel = true;
+        if (storyStore != null) storyStore.shutdown();
+        try {
+            liveCacheExecutor.execute(LivePairCache::cancel);
+            liveCacheExecutor.shutdown();
+        } catch (Throwable ignored) {}
         Dialog vd = videoDialog;
         videoDialog = null;
         if (vd != null) {
