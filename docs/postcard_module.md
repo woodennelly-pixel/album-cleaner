@@ -41,7 +41,7 @@
 | `PostcardPreviewView.java` | 原生预览 View（contain 居中绘制，不持有 bitmap 所有权） |
 | `PostcardJobGuard.java` | 生成任务单飞 + 页面代次/媒体身份/模板版本复核票据（纯 Java） |
 
-另有：`postcard_render_test.py`（仓库根，离线测试，见第 6 节）、`docs/postcard_module.md`（本文件）。
+另有：`postcard_render_test.py`（仓库根，离线测试，见第 6 节）、`docs/postcard_module.md`（本文件）、`docs/postcard_sample.md`（最小调用样例与模拟输入输出，样例已由测试 `checkSample` 断言）。
 
 零第三方依赖、零 AndroidX；主工程 `dependencies {}` 保持不变。
 
@@ -66,8 +66,8 @@
 建议新增桥接方法（字段名与校验都在模块内，可直接用）：
 
 - `postcardTemplates()` → 返回 `[{id:"shiguang", name:"拾光", version:1}]`
-- `postcardPrepare(payloadJson)` → 后台线程：校验 `PostcardSpec`、
-  `PostcardPhotos.decode(contentResolver, uri)`、`PostcardRenderer.render(spec, photo)`、
+- `postcardPrepare(mediaUri, payloadJson)` → 后台线程：校验 `PostcardSpec`、
+  `PostcardPhotos.decode(contentResolver, Uri.parse(mediaUri))`、`PostcardRenderer.render(spec, photo)`、
   `PostcardFiles.newTempFile` + `encode`，返回 `{ok:true, token, uri:"content://com.self.albumclean.postcard/share/pc_...jpg", width, height}`；
   失败返回 `{ok:false, code, message}`（code 见第 4 节）。
 - `postcardShare(token, caption)` → 校验票据（页面代次、媒体身份、模板版本）与文件仍存在后，
@@ -171,7 +171,7 @@ new Thread(() -> {
    - Preview（contain 缩放、空/回收/零尺寸不画）
 3. 静态核对：模块不引用 MediaStore/StoryStore/外部存储/AndroidX FileProvider；主工程现有文件与 `dd8e544` 无差异。
 
-结果（本次运行）：`checks=213 failures=0`，`PASS`；
+结果（本次运行）：`checks=237 failures=0`，`PASS`；
 另 `gradle --no-daemon compileReleaseJavaWithJavac` 整工程编译 `BUILD SUCCESSFUL`。
 真机未验；无真实媒体参与（全部合成位图/内存替身）。
 

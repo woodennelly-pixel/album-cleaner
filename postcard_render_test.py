@@ -423,6 +423,7 @@ public class Probe {
         checkShare();
         checkProvider();
         checkPreview();
+        checkSample();
         System.out.println("checks=" + checks + " failures=" + failures);
         if (failures > 0) System.exit(1);
     }
@@ -921,6 +922,70 @@ public class Probe {
         }
         eq("provider.queryNull", provider.query(uri, null, null, null, null), null);
         eq("provider.onCreate", provider.onCreate(), true);
+    }
+
+    // docs/postcard_sample.md 的样例断言：接口/行为若变动，这里先红。
+    static void checkSample() throws Exception {
+        // 样例 G：postcardTemplates -> [{id:"shiguang", name:"拾光", version:1}]
+        eq("sample.G.id", PostcardTemplate.SHIGUANG.id, "shiguang");
+        eq("sample.G.name", PostcardTemplate.SHIGUANG.displayName, "拾光");
+        eq("sample.G.version", PostcardTemplate.VERSION, 1);
+
+        // 样例 A：默认（显示年份、地点关闭、无手记）
+        PostcardSpec a = PostcardSpec.builder(PostcardTemplate.fromId("shiguang"))
+                .caption("").year("2023").showYear(true).fullDate("")
+                .sourceLabel("那年今日").city("").showLocation(false).build();
+        eq("sample.A.meta", a.metaLine(), "2023 · 那年今日");
+        Bitmap outA = PostcardRenderer.render(a, new Bitmap(1080, 810));
+        eq("sample.A.outW", outA.getWidth(), 1080);
+        eq("sample.A.outH", outA.getHeight(), 1440);
+        Canvas ca = Canvas.last;
+        float[] pa = ca.bitmaps.get(0);
+        nearEq("sample.A.photoLeft", pa[0], 72f);
+        nearEq("sample.A.photoTop", pa[1], 235f);
+        nearEq("sample.A.photoRight", pa[2], 1008f);
+        nearEq("sample.A.photoBottom", pa[3], 937f);
+        eq("sample.A.textCount", ca.texts.size(), 1);
+        eq("sample.A.metaText", ca.texts.get(0), "2023 · 那年今日");
+        nearEq("sample.A.metaSize", ca.textPos.get(0)[2], 30f);
+        nearEq("sample.A.metaBaseline", ca.textPos.get(0)[1], 1310f);
+        eq("sample.A.metaColor", ca.textColors.get(0), 0xFF8A8073);
+        eq("sample.A.hiddenByDefaultNoCaption", ca.texts.size() == 1 && !ca.texts.get(0).contains("杭州"), true);
+
+        // 样例 B：隐藏年份 + 无来源 + 地点关闭（隐私默认态）
+        PostcardSpec b = PostcardSpec.builder(PostcardTemplate.fromId("shiguang"))
+                .caption("").year("2023").showYear(false).fullDate("")
+                .sourceLabel("").city("杭州").showLocation(false).build();
+        eq("sample.B.meta", b.metaLine(), "");
+        PostcardRenderer.render(b, new Bitmap(1080, 810));
+        eq("sample.B.noText", Canvas.last.texts.size(), 0);
+
+        // 样例 C：地点开启
+        PostcardSpec c = PostcardSpec.builder(PostcardTemplate.fromId("shiguang"))
+                .caption("").year("2023").showYear(true).fullDate("")
+                .sourceLabel("").city("杭州").showLocation(true).build();
+        eq("sample.C.meta", c.metaLine(), "2023 · 杭州");
+
+        // 样例 D：60 字手记单行截断
+        PostcardSpec dd = PostcardSpec.builder(PostcardTemplate.fromId("shiguang"))
+                .caption("字".repeat(60)).build();
+        PostcardRenderer.render(dd, new Bitmap(1080, 810));
+        eq("sample.D.caption", Canvas.last.texts.get(0), "字".repeat(19) + "\u2026");
+
+        // 样例 E：错误输入
+        try {
+            PostcardSpec.builder(PostcardTemplate.fromId("shiguang")).caption("字".repeat(61)).build();
+            ok("sample.E.tooLong", false);
+        } catch (PostcardException e) { eq("sample.E.tooLong", e.code, "text_too_long"); }
+        try {
+            PostcardSpec.builder(PostcardTemplate.fromId("shiguang")).sourceLabel("DCIM/Camera").build();
+            ok("sample.E.badSource", false);
+        } catch (PostcardException e) { eq("sample.E.badSource", e.code, "bad_source"); }
+        ok("sample.E.badTemplate", PostcardTemplate.fromId("yuǎn") == null);
+        try {
+            PostcardPhotos.decode(new ContentResolver(), Uri.parse("file:///sdcard/DCIM/a.jpg"));
+            ok("sample.E.badUri", false);
+        } catch (PostcardException e) { eq("sample.E.badUri", e.code, "bad_uri"); }
     }
 
     static void checkPreview() {
