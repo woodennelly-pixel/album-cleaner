@@ -6916,8 +6916,8 @@ function cardThumbUrl(a) {
       return;
     }
     $('trashEmptyBtn').textContent = '清空待删箱 · ' + fmtNum(t.n) + ' 项 · ' + fmtSize(t.size);
-    $('trashNote').classList.remove('hidden');
-    $('trashNote').textContent = '清空只向系统请求移入回收站；回收站中的项目仍占用存储，具体清除期限以系统回收站显示为准。';
+    $('trashNote').classList.add('hidden');
+    $('trashNote').textContent = '';
   }
   function restoreTrash(id) {
     if (!S.state.trash[id]) return;
