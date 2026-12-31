@@ -1,0 +1,181 @@
+# 回忆明信片渲染模块（独立模块）接入说明
+
+任务：tmx3zs「明信片渲染模块开发」 · 负责人：秋香（dsh-rc5b7） · 基线：v3.27 `dd8e544`
+分支：`task/tmx3zs-postcard-render`（本地提交，未推送、未发布、未合并 main）
+
+本模块只负责「回忆明信片一期」的**独立渲染与分享能力**，不改主工程任何现有文件；
+由绛紫在 tmpr1a（回忆明信片一期）时统一接入 app.js / MainActivity / AndroidManifest。
+
+设计依据：`04_产品与设计/t0ls1d_回忆明信片方案.md` 阶段一。
+
+## 1. 一期范围
+
+做（本模块已提供）：
+- 那年今日单张明信片，拾光模板（米白相纸 + 细边框 + 照片下方手记与小字元信息）；
+- 可选一句话手记（单行、超长截断省略号、按 code point 计数不劈代理对）；
+- 隐藏年份开关（默认显示年份；关闭后年份/完整日期都不绘制）；
+- 地点开关（**默认关闭**；关闭时不绘制城市，不联网、不申请定位）；
+- 本地临时成图（应用私有缓存 `cacheDir/postcard/`，`pc_<32hex>.(jpg|png)`，TTL 24h）；
+- 系统分享（分享面板 / 自建只读 `ContentProvider`，`ACTION_SEND` + `EXTRA_STREAM` + `ClipData` + 临时读权限）；
+- 取消与分享**都不写相册**；分享文案只使用用户当次输入，**从不读取/预填照片故事**。
+
+明确不做（二期，勿在一期接入）：
+- 回忆盲盒、远方与昨日、另存相册（MediaStore 写入）、微信 SDK、多图片拼版。
+
+## 2. 文件清单
+
+新增（仅此目录，全部在 `android/app/src/main/java/com/self/albumclean/postcard/`）：
+
+| 文件 | 职责 |
+| --- | --- |
+| `PostcardException.java` | 可识别错误码异常（`code` 字段） |
+| `PostcardTemplate.java` | 模板表（一期仅 `SHIGUANG` 拾光）+ 配色 + `VERSION` |
+| `PostcardSpec.java` | 渲染请求数据（手记/年份/完整日期/来源/城市/开关），`metaLine()` 元信息规则 |
+| `PostcardLayout.java` | 1080×1440 画布布局常量与 `compute()`（照片 contain 居中、不裁剪） |
+| `PostcardText.java` | 单行适配 `fit()`（省略号、不劈代理对）与 `prefix()` |
+| `PostcardRenderer.java` | `render(PostcardSpec, Bitmap)` → 1080×1440 ARGB_8888 |
+| `PostcardPhotos.java` | `isAllowedUri()` 仅 `content://media`；`decode()` 用 `ImageDecoder` 最长边 ≤1080 |
+| `PostcardFiles.java` | 临时目录/随机文件名/编码/过期清理/安全删除 |
+| `PostcardSharer.java` | 分享 URI、MIME、`buildSendIntent()`、`buildChooser()` |
+| `PostcardFileProvider.java` | 只读 ContentProvider（exported=false，仅 `share/<own-name>` 只读） |
+| `PostcardPreviewView.java` | 原生预览 View（contain 居中绘制，不持有 bitmap 所有权） |
+| `PostcardJobGuard.java` | 生成任务单飞 + 页面代次/媒体身份/模板版本复核票据（纯 Java） |
+
+另有：`postcard_render_test.py`（仓库根，离线测试，见第 6 节）、`docs/postcard_module.md`（本文件）。
+
+零第三方依赖、零 AndroidX；主工程 `dependencies {}` 保持不变。
+
+## 3. 主工程接入时需要你（绛紫）做的
+
+### 3.1 AndroidManifest.xml
+
+在 `<application>` 内增加 provider（本模块不改 manifest，由你加）：
+
+```xml
+<provider
+    android:name=".postcard.PostcardFileProvider"
+    android:authorities="com.self.albumclean.postcard"
+    android:exported="false"
+    android:grantUriPermissions="true" />
+```
+
+注意：与现有 `UpdateApkProvider`（authority `com.self.albumclean.update`）完全独立，不复用。
+
+### 3.2 桥接接口建议（MainActivity ↔ app.js）
+
+建议新增桥接方法（字段名与校验都在模块内，可直接用）：
+
+- `postcardTemplates()` → 返回 `[{id:"shiguang", name:"拾光", version:1}]`
+- `postcardPrepare(payloadJson)` → 后台线程：校验 `PostcardSpec`、
+  `PostcardPhotos.decode(contentResolver, uri)`、`PostcardRenderer.render(spec, photo)`、
+  `PostcardFiles.newTempFile` + `encode`，返回 `{ok:true, token, uri:"content://com.self.albumclean.postcard/share/pc_...jpg", width, height}`；
+  失败返回 `{ok:false, code, message}`（code 见第 4 节）。
+- `postcardShare(token, caption)` → 校验票据（页面代次、媒体身份、模板版本）与文件仍存在后，
+  调 `PostcardSharer.buildChooser(file, caption)`，用 `startActivity(chooser)` 唤起系统面板；
+  返回 `{ok:true}` 或 `{ok:false, code}`。
+- `postcardCancel(token)` → `PostcardJobGuard.cancel()`；不删除已生成的文件（过期由清理负责）。
+- `postcardCleanup()` → App 启动时调用 `PostcardFiles.cleanupExpired(cacheDir, now, TTL_MS)`。
+- `postcardReadFile(resolver, uri)`（预览用）或直接用 `PostcardPreviewView.setBitmap(bitmap)`。
+
+`payloadJson` 字段（与 `PostcardSpec.Builder` 一一对应）：
+`template`(id)、`caption`、`year`、`showYear`、`fullDate`、`sourceLabel`、`city`、`showLocation`。
+**首次进入页面时 `showLocation` 必须给 `false`，`showYear` 默认 `true`；分享文字只传用户输入，不查 StoryStore。**
+
+安全约束（已在模块内实现，接入时不要绕过）：
+- URI 只接受 `content://media/...`（`PostcardPhotos.isAllowedUri`），拒绝任意路径/网址；
+- 生成、分享前都用 `PostcardJobGuard.matches()` 复核页面代次 + 媒体身份 + 模板版本；
+- 渲染/解码/编码放后台线程，主线程只做 UI 与 `startActivity`；
+- 失败留在预览页可重试，**绝不回退分享原图**；
+- 系统分享面板出现不代表已发送；`startActivity` 成功不写任何状态到相册/数据库。
+
+### 3.3 线程与生命周期示例
+
+```java
+// 点击「生成」时（主线程）：
+final PostcardJobGuard.Ticket t = guard.begin(pageGeneration, mediaIdentity, PostcardTemplate.VERSION);
+if (t == null) return false; // 连点只生成一次
+new Thread(() -> {
+    try {
+        PostcardSpec spec = PostcardSpec.builder(PostcardTemplate.SHIGUANG)
+            .caption(caption).year(year).showYear(showYear)
+            .fullDate(fullDate).sourceLabel(sourceLabel)
+            .city(city).showLocation(showLocation).build();
+        Bitmap photo = PostcardPhotos.decode(getContentResolver(), uri);
+        Bitmap card = PostcardRenderer.render(spec, photo);
+        File f = PostcardFiles.newTempFile(getCacheDir(), PostcardFiles.Format.JPEG);
+        PostcardFiles.encode(card, f, PostcardFiles.Format.JPEG);
+        card.recycle();
+        if (!PostcardJobGuard.matches(t, pageGeneration, mediaIdentity, PostcardTemplate.VERSION)) {
+            PostcardFiles.discard(getCacheDir(), f); // 过期结果丢弃
+            return;
+        }
+        runOnUiThread(() -> showPreview(f));
+    } catch (PostcardException e) {
+        runOnUiThread(() -> showError(e.code)); // 留在预览，可重试
+    } finally {
+        guard.finish(t);
+    }
+}, "postcard-render").start();
+```
+
+### 3.4 前端接入要点（给 app.js 侧）
+
+- 入口放在回忆页（那年今日）单张详情，不改现有详情结构；
+- 年份默认显示：日期字段来自回忆卡已有 `year`/`fullDate`；地点默认关闭且只在设备上显示所选城市名，不做地址查询、不申请定位、不联网；
+- 手记输入框 `maxlength=60`，前后端都做 code point 计数（`Array.from(str).length`）；
+- 点击生成期间禁用按钮并显示进度，失败显示可重试提示，不弹系统分享；
+- 「分享」按钮只在成图完成后可用；分享文案输入框每次打开都从空开始，不读取、不预填、不回写照片故事存储。
+
+## 4. 错误码
+
+| 代码 | 含义 | 处理 |
+| --- | --- | --- |
+| `bad_template` | 模板为空或未知 | 回退到默认模板，用户不可见 |
+| `bad_spec` | 请求对象损坏 | 留在预览页，提示重试 |
+| `text_too_long` | 手记超 60 字 / 年份/日期/城市超长 | 提示缩短后重试 |
+| `bad_source` | 来源标签不在「那年今日」「回忆盲盒」内 | 用空来源重新请求 |
+| `bad_uri` | 非 MediaStore 内容 URI | 拒绝并提示 |
+| `photo_decode_failed` | 解码失败 | 留在预览页可重试 |
+| `photo_missing` | 位图为空或已回收 | 同一媒体重新解码 |
+| `out_of_memory` | 内存不足 | 提示用户重试 |
+| `render_failed` | 绘制异常 | 留在预览页可重试 |
+| `encode_failed` | JPEG/PNG 编码失败（半成品已删除） | 留在预览页可重试 |
+| `bad_file` | 文件名/父目录不合规 | 视为内部错误，不分享 |
+| `share_failed` | 无可用分享面板/启动失败 | 留在预览页提示重试 |
+
+## 5. 隐私与数据安全对照（t0ls1d 方案）
+
+- 隐藏年份：`showYear=false` 时 `metaLine()` 不再包含年份与完整日期（测试 `meta.hideYear*`、`render.hiddenTextCount=0` 覆盖）；
+- 地点默认关闭：`PostcardSpec` 默认 `showLocation=false`，关闭时即使有 `city` 也不绘制、不拼接（`meta.cityHiddenByDefault`、`render.metaNoCity`）；
+- 不携带元数据：只把像素绘制到新建 `ARGB_8888` 位图，再编码新文件；从不复制原图 EXIF/定位/路径/文件名/实况视频（模块内不引用 `MediaStore`、`StoryStore`、外部存储 API）；
+- 仅本地临时文件：`cacheDir/postcard/pc_<32hex>.jpg|png`，`TTL_MS=24h`，App 启动清理过期（`cleanupExpired`）；只删匹配自有命名的文件，绝不动其他文件（`discard` canonical 校验）；
+- 分享只读：`PostcardFileProvider.openFile` 只接受 mode `r`（写模式抛 `SecurityException`），authority 只暴露 `share/<合法文件名>`，先 canonical 校验父目录是 `cacheDir/postcard`（防路径穿越）；
+- 点击绑定：`PostcardJobGuard.begin()` 忙则返回 null（单飞），结果落地/分享前 `matches()` 复核页面代次、媒体身份、模板版本；过期结果丢弃并删文件；
+- 不写相册、不写照片故事：本模块无任何 `MediaStore` 写路径，无 `StoryStore` 引用。
+
+## 6. 离线测试
+
+`postcard_render_test.py`（仓库根，`python3 postcard_render_test.py`）：
+
+1. 真实 Android 34 SDK `javac --release 17` 编译全部 12 个模块源码（API 兼容）；
+2. 用 JDK 17 编译模块 + 手写 android 内存替身，运行 Probe：
+   - 模板 / Spec（默认值、隐私默认、来源白名单、字长、`metaLine` 各组合）
+   - 布局（竖 3:4 / 横 4:3 / 全景 3:1 / 超长竖图：居中、不裁剪、比例保持、边界）
+   - 文本（截断、省略号、emoji 不劈代理对、空值）
+   - JobGuard（单飞、取消、过期代次/媒体/模板、旧票据不能结束新任务）
+   - Renderer 绘制操作记录（纸色、边框、照片矩形、手记/小字位置字号颜色、隐私隐藏、超长截断、失败码）
+   - Files（随机名、JPEG/PNG 编码、失败清理、拒绝外部名/父目录、过期清理、删除边界）
+   - Photos（URI 白名单、最长边 1080、软件分配、低内存策略、失败码）
+   - Sharer（Intent/ClipData/EXTRA_TEXT/chooser/坏文件）
+   - Provider（getType/openFile 只读/路径穿越/缺失/写操作拒绝）
+   - Preview（contain 缩放、空/回收/零尺寸不画）
+3. 静态核对：模块不引用 MediaStore/StoryStore/外部存储/AndroidX FileProvider；主工程现有文件与 `dd8e544` 无差异。
+
+结果（本次运行）：`checks=213 failures=0`，`PASS`；
+另 `gradle --no-daemon compileReleaseJavaWithJavac` 整工程编译 `BUILD SUCCESSFUL`。
+真机未验；无真实媒体参与（全部合成位图/内存替身）。
+
+## 7. 回滚
+
+本模块是独立分支上的新增文件，未改现有文件；回滚 = 不合并该分支（或 `git revert` 对应提交）。
+接入后若需回退：删除 manifest 中 provider 声明与桥接方法，删除 `postcard/` 目录即可，不影响既有功能。
