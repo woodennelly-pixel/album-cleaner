@@ -103,6 +103,7 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -110,6 +111,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -145,6 +151,9 @@ public class MainActivity extends Activity {
     private final Map<Long, String> idToVol = new ConcurrentHashMap<>();
     private final Map<Long, Long> idToDate = new ConcurrentHashMap<>();
     private final Map<Long, Long> idToTaken = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToModSec = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToAddedGen = new ConcurrentHashMap<>();
+    private final Map<Long, Long> idToModGen = new ConcurrentHashMap<>();
     private final Map<Long, Integer> idToW = new ConcurrentHashMap<>();
     private final Map<Long, Integer> idToH = new ConcurrentHashMap<>();
     private final Map<Long, Boolean> idToFav = new ConcurrentHashMap<>();
@@ -153,9 +162,24 @@ public class MainActivity extends Activity {
     private final Map<Long, Long> liveImageByVideo = new ConcurrentHashMap<>();
     // 实况照片（Motion Photo）：uid -> "offset:length"，非实况记为空串；提取出的 MP4 缓存文件
     private final Map<Long, String> liveMeta = new ConcurrentHashMap<>();
+    private final Map<Long, Boolean> liveHeadOk = new ConcurrentHashMap<>();
     private final Map<Long, File> liveFiles = new ConcurrentHashMap<>();
     private final Map<Long, String> liveDbg = new ConcurrentHashMap<>();
     private final Object liveLock = new Object();
+    // 已确认独立实况对的展示提示缓存；所有缓存读写都串行在这个工作线程。
+    private final ExecutorService liveCacheExecutor = Executors.newSingleThreadExecutor();
+    private final Map<Long, LivePairCache.Key> liveCacheRequested = new ConcurrentHashMap<>();
+    private final Map<Long, Long> liveCacheHits = new ConcurrentHashMap<>();
+    private final Map<String, String> liveCacheVolVersions = new ConcurrentHashMap<>();
+    private volatile LivePairCache.Scan liveCacheScan = null;
+    private volatile boolean liveCacheColumnsOk = true;
+    private volatile long liveCacheIndexGen = 0L;
+    private volatile long liveCacheReadyGen = -1L;
+    private volatile long liveCacheScanGen = -1L;
+    private volatile Boolean liveCacheEnabledField = null;
+    private final Map<Long, LivePairCache.Row> liveCacheRows = new ConcurrentHashMap<>();
+    private final Map<Long, Long> liveCachePairsV = new ConcurrentHashMap<>();
+    private final Map<Long, Long> liveCachePairsI = new ConcurrentHashMap<>();
     private volatile String pendingTrashIds = null;
     private volatile String pendingTrashItems = null;
     private volatile String pendingTrashBefore = null;
@@ -217,6 +241,9 @@ public class MainActivity extends Activity {
         long size;
         long date;
         long takenDate;
+        long modifiedSec;
+        long addedGen;
+        long modifiedGen;
         long durationMs;
         boolean screenshot;
         boolean favorite;
@@ -394,13 +421,22 @@ public class MainActivity extends Activity {
         String c = liveMeta.get(uid);
         if (c != null) return c;
         String r;
-        try { r = detectLiveMeta(uid); } catch (Throwable t) { r = ""; }
+        boolean[] headOk = new boolean[1];
+        try { r = detectLiveMeta(uid, headOk); } catch (Throwable t) { r = ""; }
         if (r == null) r = "";
-        liveMeta.put(uid, r);
+        liveHeadOk.put(uid, headOk[0]);
+        // 读头失败/为空时不要写入空缓存，否则本轮有限重试无法再读取；
+        // 也不要用同名回退伪装成已确认的实况。
+        if (headOk[0]) liveMeta.put(uid, r);
         return r;
     }
 
     private String detectLiveMeta(long uid) {
+        return detectLiveMeta(uid, null);
+    }
+
+    private String detectLiveMeta(long uid, boolean[] headOkOut) {
+        if (headOkOut != null) headOkOut[0] = false;
         if ((uid & 1L) != 0L) return "";
         Long knownSize = idToSize.get(uid);
         long size = knownSize != null ? knownSize : -1L;
@@ -414,9 +450,12 @@ public class MainActivity extends Activity {
                 if (c != null) try { c.close(); } catch (Throwable ignored) {}
             }
         }
+        boolean headOk = false;
         if (size > 0) {
             String head = readHeadText(uriFor(uid), 16384);
-            if (head != null && !head.isEmpty()) {
+            headOk = head != null && !head.isEmpty();
+            if (headOkOut != null) headOkOut[0] = headOk;
+            if (headOk) {
                 boolean flagOn = head.contains("MotionPhoto=\"1\"") || head.contains("MotionPhoto='1'")
                         || head.contains("MicroVideo=\"1\"") || head.contains("MicroVideo='1'");
                 if (flagOn) {
@@ -442,6 +481,9 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        // 读头失败/为空/不完整（或无法读取大小）时不得退回同名配对：
+        // 该回退只允许建立在读头成功的基础上，避免把失败缓存成实况/空结论。
+        if (!headOk) return "";
         Long pairVideo = liveVideoByImage.get(uid);
         if (pairVideo != null && pairVideo.longValue() > 0L) return "vid:" + pairVideo;
         return "";
@@ -527,7 +569,7 @@ public class MainActivity extends Activity {
             }
             return new String(bos.toByteArray(), StandardCharsets.ISO_8859_1);
         } catch (Throwable t) {
-            return "";
+            return null;
         } finally {
             if (in != null) try { in.close(); } catch (Throwable ignored) {}
         }
@@ -930,9 +972,23 @@ public class MainActivity extends Activity {
 
     // ---------- media query ----------
 
+    private Cursor openMediaCursor(Uri uri, String[] fullProj, String[] baseProj, String sort, boolean[] fullOut) {
+        try {
+            Cursor c = getContentResolver().query(uri, fullProj, null, null, sort);
+            if (c != null) {
+                fullOut[0] = true;
+                return c;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "extended media query unsupported", t);
+        }
+        fullOut[0] = false;
+        return getContentResolver().query(uri, baseProj, null, null, sort);
+    }
+
     private void queryImages(List<Asset> out) {
         Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        String[] proj = {
+        String[] baseProj = {
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.WIDTH,
@@ -947,10 +1003,15 @@ public class MainActivity extends Activity {
                 MediaStore.MediaColumns.IS_FAVORITE,
                 MediaStore.MediaColumns.VOLUME_NAME
         };
+        String[] proj = Arrays.copyOf(baseProj, baseProj.length + 3);
+        proj[baseProj.length] = MediaStore.MediaColumns.DATE_MODIFIED;
+        proj[baseProj.length + 1] = MediaStore.MediaColumns.GENERATION_ADDED;
+        proj[baseProj.length + 2] = MediaStore.MediaColumns.GENERATION_MODIFIED;
         Cursor c = null;
         try {
-            c = getContentResolver().query(uri, proj, null, null,
-                    MediaStore.Images.Media.DATE_ADDED + " DESC");
+            boolean[] fullCols = new boolean[1];
+            c = openMediaCursor(uri, proj, baseProj, MediaStore.Images.Media.DATE_ADDED + " DESC", fullCols);
+            if (!fullCols[0]) liveCacheColumnsOk = false;
             if (c == null) return;
             int iId = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
             int iName = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
@@ -965,6 +1026,10 @@ public class MainActivity extends Activity {
             int iMime = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE);
             int iFav = c.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE);
             int iVol = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME);
+            int iMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int iGenA = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_ADDED);
+            int iGenM = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED);
+            if (iMod < 0 || iGenA < 0 || iGenM < 0) liveCacheColumnsOk = false;
             while (c.moveToNext()) {
                 Asset a = new Asset();
                 a.id = ((long) c.getInt(iId)) << 1;
@@ -978,6 +1043,9 @@ public class MainActivity extends Activity {
                 long da = c.getLong(iAdded);
                 a.takenDate = dt > 0 ? dt : 0L;
                 a.date = dt > 0 ? dt : da * 1000L;
+                a.modifiedSec = iMod >= 0 ? c.getLong(iMod) : 0L;
+                a.addedGen = iGenA >= 0 ? c.getLong(iGenA) : 0L;
+                a.modifiedGen = iGenM >= 0 ? c.getLong(iGenM) : 0L;
                 String b = c.getString(iBucket);
                 a.bucket = b == null ? "" : b;
                 a.bucketId = iBucketId >= 0 ? c.getLong(iBucketId) : 0L;
@@ -1005,7 +1073,7 @@ public class MainActivity extends Activity {
 
     private void queryVideos(List<Asset> out) {
         Uri uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-        String[] proj = {
+        String[] baseProj = {
                 MediaStore.Video.Media._ID,
                 MediaStore.Video.Media.DISPLAY_NAME,
                 MediaStore.Video.Media.WIDTH,
@@ -1021,10 +1089,15 @@ public class MainActivity extends Activity {
                 MediaStore.MediaColumns.IS_FAVORITE,
                 MediaStore.MediaColumns.VOLUME_NAME
         };
+        String[] proj = Arrays.copyOf(baseProj, baseProj.length + 3);
+        proj[baseProj.length] = MediaStore.MediaColumns.DATE_MODIFIED;
+        proj[baseProj.length + 1] = MediaStore.MediaColumns.GENERATION_ADDED;
+        proj[baseProj.length + 2] = MediaStore.MediaColumns.GENERATION_MODIFIED;
         Cursor c = null;
         try {
-            c = getContentResolver().query(uri, proj, null, null,
-                    MediaStore.Video.Media.DATE_ADDED + " DESC");
+            boolean[] fullCols = new boolean[1];
+            c = openMediaCursor(uri, proj, baseProj, MediaStore.Video.Media.DATE_ADDED + " DESC", fullCols);
+            if (!fullCols[0]) liveCacheColumnsOk = false;
             if (c == null) return;
             int iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
             int iName = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
@@ -1040,6 +1113,10 @@ public class MainActivity extends Activity {
             int iDur = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
             int iFav = c.getColumnIndex(MediaStore.MediaColumns.IS_FAVORITE);
             int iVol = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME);
+            int iMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int iGenA = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_ADDED);
+            int iGenM = c.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED);
+            if (iMod < 0 || iGenA < 0 || iGenM < 0) liveCacheColumnsOk = false;
             while (c.moveToNext()) {
                 Asset a = new Asset();
                 a.id = (((long) c.getInt(iId)) << 1) | 1L;
@@ -1053,6 +1130,9 @@ public class MainActivity extends Activity {
                 long da = c.getLong(iAdded);
                 a.takenDate = dt > 0 ? dt : 0L;
                 a.date = dt > 0 ? dt : da * 1000L;
+                a.modifiedSec = iMod >= 0 ? c.getLong(iMod) : 0L;
+                a.addedGen = iGenA >= 0 ? c.getLong(iGenA) : 0L;
+                a.modifiedGen = iGenM >= 0 ? c.getLong(iGenM) : 0L;
                 String b = c.getString(iBucket);
                 a.bucket = b == null ? "" : b;
                 a.bucketId = iBucketId >= 0 ? c.getLong(iBucketId) : 0L;
@@ -1126,6 +1206,18 @@ public class MainActivity extends Activity {
     }
 
     private String readIndexedAssets() {
+        long cacheGen = ++liveCacheIndexGen;
+        liveCacheReadyGen = -1L;
+        liveCacheScanGen = -1L;
+        LivePairCache.cancel();
+        liveCacheScan = null;
+        liveCacheHits.clear();
+        liveCacheRequested.clear();
+        liveCacheVolVersions.clear();
+        liveCacheRows.clear();
+        liveCachePairsV.clear();
+        liveCachePairsI.clear();
+        liveCacheColumnsOk = true;
         idToType.clear();
         idToMime.clear();
         idToPath.clear();
@@ -1135,14 +1227,22 @@ public class MainActivity extends Activity {
         idToVol.clear();
         idToDate.clear();
         idToTaken.clear();
+        idToModSec.clear();
+        idToAddedGen.clear();
+        idToModGen.clear();
         idToW.clear();
         idToH.clear();
         idToFav.clear();
         liveMeta.clear();
+        liveHeadOk.clear();
         liveFiles.clear();
         liveVideoByImage.clear();
         liveImageByVideo.clear();
-        if ("none".equals(permissionState())) return "[]";
+        if ("none".equals(permissionState())) {
+            liveCacheReadyGen = cacheGen;
+            liveCacheExecutor.execute(() -> LivePairCache.clear(getNoBackupFilesDir()));
+            return "[]";
+        }
         List<Asset> list = new ArrayList<>();
         queryImages(list);
         queryVideos(list);
@@ -1157,11 +1257,15 @@ public class MainActivity extends Activity {
             idToVol.put(a.id, a.volume == null ? "" : a.volume);
             idToDate.put(a.id, a.date);
             idToTaken.put(a.id, a.takenDate);
+            idToModSec.put(a.id, a.modifiedSec);
+            idToAddedGen.put(a.id, a.addedGen);
+            idToModGen.put(a.id, a.modifiedGen);
             idToW.put(a.id, a.w);
             idToH.put(a.id, a.h);
             idToFav.put(a.id, a.favorite);
         }
         rebuildLivePairs();
+        scheduleLiveCacheScan(cacheGen, list);
         try {
             JSONArray arr = new JSONArray();
             for (Asset a : list) {
@@ -1195,6 +1299,204 @@ public class MainActivity extends Activity {
             Log.w(TAG, "buildAssetsJson failed", t);
             return "ERR";
         }
+    }
+
+    private LivePairCache.Row liveRowOf(Asset a) {
+        long dur = a.type == 3 ? a.durationMs : 0L;
+        return new LivePairCache.Row(a.id, a.volume, a.path, a.name, a.mime,
+                a.size, a.takenDate, dur, a.modifiedSec, a.addedGen, a.modifiedGen);
+    }
+
+    private static long num(Map<Long, Long> m, long k) {
+        Long v = m == null ? null : m.get(k);
+        return v == null ? 0L : v.longValue();
+    }
+
+    private LivePairCache.Row liveRowOfMaps(long uid) {
+        long dur = (uid & 1L) == 1L ? num(idToDur, uid) : 0L;
+        return new LivePairCache.Row(uid, idToVol.get(uid), idToPath.get(uid), idToName.get(uid),
+                idToMime.get(uid), num(idToSize, uid), num(idToTaken, uid), dur,
+                num(idToModSec, uid), num(idToAddedGen, uid), num(idToModGen, uid));
+    }
+
+    private boolean liveCachePrefEnabled() {
+        boolean on = getSharedPreferences("live_cache", MODE_PRIVATE).getBoolean("enabled", false);
+        liveCacheEnabledField = on;
+        return on;
+    }
+
+    private void scheduleLiveCacheScan(long gen, List<Asset> list) {
+        boolean enabled = liveCachePrefEnabled();
+        if (!enabled || !liveCacheColumnsOk || !"full".equals(permissionState())) {
+            liveCacheReadyGen = gen;
+            liveCacheExecutor.execute(() -> LivePairCache.clear(getNoBackupFilesDir()));
+            return;
+        }
+        final List<Asset> snap = new ArrayList<>(list);
+        final Map<Long, Long> pairI = new HashMap<>(liveImageByVideo);
+        final Map<Long, Long> pairV = new HashMap<>(liveVideoByImage);
+        final String perm = permissionState();
+        liveCacheExecutor.execute(() -> prepareLiveCacheScan(gen, snap, pairI, pairV, perm));
+    }
+
+    private void prepareLiveCacheScan(long gen, List<Asset> snap, Map<Long, Long> pairI,
+                                      Map<Long, Long> pairV, String perm) {
+        if (gen != liveCacheIndexGen) return;
+        try {
+            LivePairCache.Scan scan = LivePairCache.begin(getNoBackupFilesDir(), true, perm);
+            Map<Long, Asset> byId = new HashMap<>();
+            for (Asset a : snap) byId.put(a.id, a);
+            Map<Long, LivePairCache.Row> rows = new HashMap<>();
+            Map<Long, Long> snapI = new HashMap<>();
+            Map<Long, Long> snapV = new HashMap<>();
+            Set<String> vols = new HashSet<>();
+            for (Long img : pairV.keySet()) {
+                Asset imgAsset = byId.get(img);
+                String vol = imgAsset == null ? null : imgAsset.volume;
+                if (vol != null && !vol.isEmpty()) vols.add(vol);
+            }
+            Map<String, String> versions = new HashMap<>();
+            for (String vol : vols) {
+                String vv;
+                try {
+                    String v = MediaStore.getVersion(getApplicationContext(), vol);
+                    if (v == null || v.isEmpty()) throw new IllegalStateException("no version");
+                    vv = v;
+                } catch (Throwable t) {
+                    LivePairCache.cancel();
+                    if (gen == liveCacheIndexGen) liveCacheReadyGen = gen;
+                    return;
+                }
+                versions.put(vol, vv);
+            }
+            Map<Long, LivePairCache.Key> requested = new HashMap<>();
+            Map<Long, Long> hits = new HashMap<>();
+            int step = 0;
+            for (Asset img : snap) {
+                if ((++step & 127) == 0 && gen != liveCacheIndexGen) {
+                    LivePairCache.cancel();
+                    return;
+                }
+                if (img.type != 1) continue;
+                Long vid = pairV.get(img.id);
+                if (vid == null) continue;
+                Asset v = byId.get(vid);
+                if (v == null || v.type != 3) continue;
+                String vv = versions.get(img.volume == null ? "" : img.volume);
+                if (vv == null) continue;
+                LivePairCache.Key key = scan.key(liveRowOf(img), liveRowOf(v), vv, pairV, pairI);
+                if (key == null) continue;
+                rows.put(img.id, liveRowOf(img));
+                rows.put(v.id, liveRowOf(v));
+                snapV.put(img.id, vid);
+                Long owner = pairI.get(vid);
+                if (owner != null) snapI.put(vid, owner);
+                requested.put(img.id, key);
+                if (scan.hit(key)) hits.put(img.id, vid);
+            }
+            if (gen != liveCacheIndexGen) {
+                LivePairCache.cancel();
+                return;
+            }
+            liveCacheVolVersions.clear();
+            liveCacheVolVersions.putAll(versions);
+            liveCacheRequested.clear();
+            liveCacheRequested.putAll(requested);
+            liveCachePairsV.clear();
+            liveCachePairsV.putAll(snapV);
+            liveCachePairsI.clear();
+            liveCachePairsI.putAll(snapI);
+            liveCacheRows.clear();
+            liveCacheRows.putAll(rows);
+            liveCacheHits.clear();
+            liveCacheHits.putAll(hits);
+            liveCacheScan = scan;
+            liveCacheScanGen = gen;
+            liveCacheReadyGen = gen;
+        } catch (Throwable t) {
+            LivePairCache.cancel();
+            if (gen == liveCacheIndexGen) {
+                liveCacheScan = null;
+                liveCacheHits.clear();
+                liveCacheReadyGen = gen;
+            }
+        }
+    }
+
+    private void scheduleLiveCacheConfirm(long photoId, long vid) {
+        liveCacheExecutor.execute(() -> {
+            try {
+                LivePairCache.Scan scan = liveCacheScan;
+                if (scan == null || liveCacheScanGen != liveCacheIndexGen) return;
+                LivePairCache.Key requested = liveCacheRequested.get(photoId);
+                if (requested == null) return;
+                long token = liveCacheIndexGen;
+                if (!Long.valueOf(vid).equals(liveVideoByImage.get(photoId))
+                        || !Long.valueOf(photoId).equals(liveImageByVideo.get(vid))) return;
+                String vol = idToVol.get(photoId);
+                String vv = vol == null ? null : liveCacheVolVersions.get(vol);
+                if (vv == null) return;
+                String curVersion = MediaStore.getVersion(getApplicationContext(), vol);
+                if (curVersion == null || !curVersion.equals(vv)) return;
+                if (token != liveCacheIndexGen) return;
+                LivePairCache.Row photo = liveRowOfMaps(photoId);
+                LivePairCache.Row video = liveRowOfMaps(vid);
+                LivePairCache.Key current = scan.key(photo, video, vv,
+                        liveVideoByImage, liveImageByVideo);
+                scan.confirm(requested, current, true, "paired", vid);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void finishLiveCache(long token) {
+        liveCacheExecutor.execute(() -> {
+            try {
+                if (token != liveCacheIndexGen) return;
+                LivePairCache.Scan scan = liveCacheScan;
+                if (scan != null && liveCacheScanGen == token) scan.finish();
+                liveCacheScan = null;
+            } catch (Throwable ignored) {
+                LivePairCache.cancel();
+            }
+        });
+    }
+
+    private String liveCacheHitsJson() {
+        try {
+            JSONObject o = new JSONObject();
+            long idx = liveCacheIndexGen;
+            boolean ready = liveCacheReadyGen == idx;
+            o.put("ready", ready);
+            o.put("token", idx);
+            o.put("enabled", Boolean.TRUE.equals(liveCacheEnabledField));
+            JSONArray hits = new JSONArray();
+            if (ready) {
+                for (Map.Entry<Long, Long> e : liveCacheHits.entrySet()) {
+                    JSONArray p = new JSONArray();
+                    p.put(e.getKey().longValue());
+                    p.put(e.getValue().longValue());
+                    hits.put(p);
+                }
+            }
+            o.put("hits", hits);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"ready\":true,\"token\":0,\"enabled\":false,\"hits\":[]}";
+        }
+    }
+
+    private void clearLiveCacheForPermission() {
+        liveCacheIndexGen++;
+        liveCacheReadyGen = liveCacheIndexGen;
+        liveCacheScan = null;
+        liveCacheHits.clear();
+        liveCacheRequested.clear();
+        liveCacheVolVersions.clear();
+        liveCacheRows.clear();
+        liveCachePairsV.clear();
+        liveCachePairsI.clear();
+        liveCacheExecutor.execute(() -> LivePairCache.clear(getNoBackupFilesDir()));
     }
 
     // vivo 等机型的实况照片是“同目录同名 jpg + mp4”成对存储（JPG 里没有 MotionPhoto 标记）。
@@ -4452,6 +4754,8 @@ public class MainActivity extends Activity {
                 if (meta.startsWith("vid:")) {
                     long vid;
                     try { vid = Long.parseLong(meta.substring(4)); } catch (Throwable t) { return ""; }
+                    boolean headOk = Boolean.TRUE.equals(liveHeadOk.get(id));
+                    if (headOk) scheduleLiveCacheConfirm(id, vid);
                     Long sz = idToSize.get(vid);
                     o.put("size", sz == null ? 0L : sz.longValue());
                     o.put("source", "paired");
@@ -4466,6 +4770,23 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 return "";
             }
+        }
+
+        @JavascriptInterface
+        public void setLiveCacheEnabled(boolean on) {
+            getSharedPreferences("live_cache", MODE_PRIVATE).edit().putBoolean("enabled", on).apply();
+            liveCacheEnabledField = on;
+            if (!on) clearLiveCacheForPermission();
+        }
+
+        @JavascriptInterface
+        public String liveCacheHits() {
+            return liveCacheHitsJson();
+        }
+
+        @JavascriptInterface
+        public void liveCacheFinish(long token) {
+            finishLiveCache(token);
         }
 
         @JavascriptInterface
@@ -5119,6 +5440,10 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         scanCancel = true;
         if (storyStore != null) storyStore.shutdown();
+        try {
+            liveCacheExecutor.execute(LivePairCache::cancel);
+            liveCacheExecutor.shutdown();
+        } catch (Throwable ignored) {}
         Dialog vd = videoDialog;
         videoDialog = null;
         if (vd != null) {
