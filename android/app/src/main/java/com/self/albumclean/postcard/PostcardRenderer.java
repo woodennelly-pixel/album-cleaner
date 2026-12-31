@@ -3,24 +3,31 @@ package com.self.albumclean.postcard;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * 明信片成图渲染（拾光模板）。
+ * 明信片成图渲染（v3.31 分享样式：回忆盲盒 / 那年今日 两套皮肤）。
  *
- * 在全新 1080×1440 ARGB_8888 画布上绘制像素：相纸底色、细边框、等比居中的照片、
- * 一行手记与一行日期/来源。不复制任何 EXIF/定位/路径/原文件名；不读原图文件流，
- * 只使用调用方已解码并校正方向的位图。调用方负责解码与回收输入位图，本类不回收入参。
+ * 在全新 1080×1440 ARGB_8888 画布上绘制像素：纸底、页首线图标+标题+右上「N 年前」、
+ * 照片区内等比 contain 居中的照片、页脚日期时间（showYear=false 隐藏年份只留月日）、
+ * 日期下方可选的地点与手写文案（各按宽度折行）、右下「遇影」叠片标记。
+ * 不复制任何 EXIF/定位/路径/原文件名；不读原图文件流，只使用调用方已解码并校正方向的位图。
+ * 调用方负责解码与回收输入位图，本类不回收入参。
  */
 public final class PostcardRenderer {
+    /** 固定品牌字，不接受用户输入。 */
+    public static final String BRAND_TEXT = "遇影";
+
     private PostcardRenderer() {}
 
     /**
      * 渲染一张明信片。
      *
-     * @param spec  已校验的明信片请求（模板、文案、年份开关等）
+     * @param spec  已校验的明信片请求（模板、相对年份开关、日期时间等）
      * @param photo 已按 EXIF 方向校正的照片位图（只读，不会被回收）
      * @return 1080×1440 ARGB_8888 新位图；失败抛 {@link PostcardException}
      */
@@ -32,7 +39,19 @@ public final class PostcardRenderer {
             throw new PostcardException("photo_missing", "原照片不可用");
         }
         PostcardTemplate t = spec.template;
-        PostcardLayout.Metrics m = PostcardLayout.compute(t, photo.getWidth(), photo.getHeight());
+
+        // 日期下方的附加行：地点（showLocation=true 且 city 非空）→ 一句话（caption 非空）
+        Paint metaPaint = textPaint(PostcardLayout.META_SIZE, t.inkColor, true);
+        PostcardText.Measure metaMeasure = measureOf(metaPaint);
+        List<String> metaLines = new ArrayList<>();
+        if (spec.showLocation && !spec.city.isEmpty()) {
+            metaLines.addAll(PostcardText.wrap(spec.city, PostcardLayout.META_MAX_WIDTH, metaMeasure));
+        }
+        if (!spec.caption.isEmpty()) {
+            metaLines.addAll(PostcardText.wrap(spec.caption, PostcardLayout.META_MAX_WIDTH, metaMeasure));
+        }
+        PostcardLayout.Metrics m = PostcardLayout.compute(t, photo.getWidth(), photo.getHeight(),
+                metaLines.size());
 
         Bitmap out;
         try {
@@ -48,17 +67,10 @@ public final class PostcardRenderer {
 
         try {
             Canvas canvas = new Canvas(out);
-            // 相纸底色
+            // 纸底（余部留白同色）
             canvas.drawColor(t.paperColor);
 
-            // 细边框
-            Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
-            frame.setStyle(Paint.Style.STROKE);
-            frame.setStrokeWidth(PostcardLayout.BORDER_STROKE);
-            frame.setColor(t.borderColor);
-            canvas.drawRect(new RectF(m.border.left, m.border.top, m.border.right, m.border.bottom), frame);
-
-            // 照片：等比居中，留白用相纸底色
+            // 照片：等比 contain 居中，不描边不模糊
             Paint photoPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             photoPaint.setStyle(Paint.Style.FILL);
             photoPaint.setFilterBitmap(true);
@@ -66,48 +78,74 @@ public final class PostcardRenderer {
                     new RectF(m.photoRect.left, m.photoRect.top, m.photoRect.right, m.photoRect.bottom),
                     photoPaint);
 
-            float maxWidth = m.textRight - m.textLeft;
+            // 页首线图标 + 标题（模板固定）
+            PostcardIcons.drawHeader(canvas, t);
+            Paint titlePaint = textPaint(m.titleSize, t.inkColor, true);
+            canvas.drawText(spec.title(), m.titleX, m.titleBaseline, titlePaint);
 
-            // 一行手记（可选）
-            if (spec.caption != null && !spec.caption.isEmpty()) {
-                Paint captionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                captionPaint.setColor(t.captionColor);
-                captionPaint.setTextSize(m.captionSize);
-                captionPaint.setTypeface(Typeface.create("serif", Typeface.NORMAL));
-                captionPaint.setSubpixelText(true);
-                final Paint measurePaint = captionPaint;
-                String line = PostcardText.fit(spec.caption, maxWidth, new PostcardText.Measure() {
-                    @Override public float width(String text) {
-                        return measurePaint.measureText(text);
-                    }
-                });
-                if (!line.isEmpty()) {
-                    canvas.drawText(line, m.textLeft, m.captionBaseline, captionPaint);
+            // 右上相对年份标签（showYear=false 或为空则不绘制）
+            String relative = spec.relativeYearLabel();
+            if (!relative.isEmpty()) {
+                Paint relPaint = textPaint(m.relativeSize, t.inkColor, true);
+                float relW = relPaint.measureText(relative);
+                canvas.drawText(relative, m.relativeRight - relW, m.relativeBaseline, relPaint);
+            }
+
+            // 页脚左：日期（showYear=true 为 YYYY.MM.DD；false 为 MM.DD），可选截断
+            Paint datePaint = textPaint(m.dateSize, t.inkColor, true);
+            String date = PostcardText.fit(spec.footerDate(), m.dateMaxWidth, measureOf(datePaint));
+            float timeX = m.dateX;
+            if (!date.isEmpty()) {
+                canvas.drawText(date, m.dateX, m.footerBaseline, datePaint);
+                timeX = m.dateX + datePaint.measureText(date) + m.timeGap;
+            }
+
+            // 页脚左：时间（HH:mm）
+            if (!spec.time.isEmpty()) {
+                Paint timePaint = textPaint(m.timeSize, t.inkColor, true);
+                String tm = PostcardText.fit(spec.time, m.timeMaxWidth, measureOf(timePaint));
+                if (!tm.isEmpty()) {
+                    canvas.drawText(tm, timeX, m.footerBaseline, timePaint);
                 }
             }
 
-            // 小号日期 / 可选城市 / 可选来源
-            String meta = spec.metaLine();
-            if (meta != null && !meta.isEmpty()) {
-                Paint metaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                metaPaint.setColor(t.metaColor);
-                metaPaint.setTextSize(m.metaSize);
-                metaPaint.setSubpixelText(true);
-                final Paint measurePaint = metaPaint;
-                String line = PostcardText.fit(meta, maxWidth, new PostcardText.Measure() {
-                    @Override public float width(String text) {
-                        return measurePaint.measureText(text);
-                    }
-                });
-                if (!line.isEmpty()) {
-                    canvas.drawText(line, m.textLeft, m.metaBaseline, metaPaint);
-                }
+            // 日期下方：地点 → 一句话文案（按宽度折行，不截断）
+            for (int i = 0; i < metaLines.size(); i++) {
+                canvas.drawText(metaLines.get(i), m.dateX,
+                        m.metaFirstBaseline + i * m.metaLineHeight, metaPaint);
             }
+
+            // 页脚右：叠片标记 + 「遇影」（无附加行时与日期同基线，有附加行时底对齐 1400）
+            Paint brandPaint = textPaint(m.brandSize, t.inkColor, true);
+            float brandW = brandPaint.measureText(BRAND_TEXT);
+            float brandX = m.brandRight - brandW;
+            canvas.drawText(BRAND_TEXT, brandX, m.brandBaseline, brandPaint);
+            float iconX = brandX - m.brandIconGap - m.brandIconWidth;
+            PostcardIcons.drawBrand(canvas, iconX, m.brandBaseline - m.brandIconBaselineOffset,
+                    t.inkColor, t.paperColor);
+
             return out;
         } catch (Throwable e) {
             recycleQuietly(out);
             throw new PostcardException("render_failed", "成图失败，请重试");
         }
+    }
+
+    private static Paint textPaint(float size, int color, boolean serif) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(color);
+        p.setTextSize(size);
+        if (serif) p.setTypeface(Typeface.create("serif", Typeface.NORMAL));
+        p.setSubpixelText(true);
+        return p;
+    }
+
+    private static PostcardText.Measure measureOf(final Paint paint) {
+        return new PostcardText.Measure() {
+            @Override public float width(String text) {
+                return paint.measureText(text);
+            }
+        };
     }
 
     private static void recycleQuietly(Bitmap bm) {

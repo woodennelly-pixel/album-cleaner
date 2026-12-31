@@ -206,3 +206,39 @@ public void postcardShare(Ticket t, long pageGeneration, String mediaIdentity) {
 
 本模块是独立分支上的新增文件，未改现有文件；回滚 = 不合并该分支（或 `git revert` 对应提交）。
 接入后若需回退：删除 manifest 中 provider 声明与桥接方法，删除 `postcard/` 目录即可，不影响既有功能。
+
+---
+
+## 8. v3.31 改版（t6yinv，以此为准；上文 v3.30「拾光」说明已过时）
+
+任务：t6yinv「v3.31 分享样式与模块改版」 · 负责人：秋香（dsh-rc5b7）。
+完整视觉规范与集成清单见工作区 `04_产品与设计/v3.31_分享样式方案.md` 与 `12_Agent交接/v3.31_分享改版/`。
+
+### 8.1 模板与标题
+- `PostcardTemplate`：`BLINDBOX`（回忆盲盒，纸 `#F8E8D9`，墨 `#172E54`）、`TODAY`（那年今日，纸 `#E5EAE4`，墨 `#253E42`）；`VERSION = 2`。旧 `SHIGUANG` 已删除；`fromId` 严格匹配，其它 id → `bad_template`。
+- 新增 `PostcardIcons.java`：页首图标（盲盒/台历）与右下「遇影」叠片标记，纯矢量 Path，无位图/字体外资源。
+- 标题强制 = 模板中文名，不接受自定义。
+
+### 8.2 payload 与校验（`PostcardSpec`）
+字段：`template`、`caption`、`year`、`showYear`(默认 true)、`fullDate`、`time`(新增)、`sourceLabel`、`city`、`showLocation`(默认 false)。
+- `sourceLabel`：空 或 等于模板中文名；白名单外或与模板不一致 → `bad_source`。
+- `time`：接受 `H:mm`/`HH:mm` 并规范化为 `HH:mm`，非法 → `bad_time`；空串不画。
+- `caption` ≤60 码点、`city` ≤20 码点、`year` ≤8、`fullDate` ≤20；超长 → `text_too_long`（不静默截断）。
+- `relativeYearLabel()`：showYear=false 或 year ∈ {"", "0", "今年", "0 年前", "0年前"} → ""；纯数字 >0 → "N 年前"；其它文本原样。
+- `footerDate()`：showYear=true 用 `fullDate`；false 时若形如 `YYYY.` 开头则去掉前 5 字符（`2025.11.14` → `11.14`），否则原样。
+- 旧 `metaLine()` 已删除（v3.30 的「手记/元信息单行」不再使用）。
+
+### 8.3 布局（`PostcardLayout`）
+- 固定：1080×1440；照片区默认 (56,198)–(1024,1268)；标题 74px（x/baseline 随模板）；相对标签 44px 右对齐 x=1018；日期 72px x=56；时间 46px 紧跟日期 48px；品牌「遇影」46px 右端 1024 + 52×37 叠片。
+- 附加行常量：`META_SIZE=34`、`META_LINE_HEIGHT=46`、`META_BOTTOM_BASELINE=1400`、`DATE_TO_META_GAP=58`、`PHOTO_FOOTER_GAP=74`、`META_MAX_WIDTH=778`、`META_MAX_LINES=4`。
+- `compute(template, w, h)` / `compute(template, w, h, metaLineCount)`：n=0 时与旧样张一致（日期/品牌 1366、照片底 1268）；n≥1 时 `metaFirst=1400−(n−1)*46`、`footerBaseline=metaFirst−58`、`brandBaseline=1400`、`photoBottom=min(1268, footerBaseline−74)`：
+  n=1 → 1400/1342/1268；n=2 → 1354/1296/1222；n=3 → 1308/1250/1176；n=4 → 1262/1204/1130。
+- 照片 contain 居中：`scale=min(968/photoW, photoBoxH/photoH)`，不裁剪不拉伸。`Metrics` 字段已改为新版（旧字段名删除）。
+
+### 8.4 渲染（`PostcardRenderer`）
+- 附加行顺序：地点（showLocation=true 且 city 非空）→ 一句话（caption 非空）。`PostcardText.wrap(text, 778, measure)` 按码点折行、不截断不丢字；`substring` 按码点切片。
+- 绘制顺序：标题 → 相对标签 → 日期 → 时间 → 附加行（34px，x=56，逐行 +46）→ 品牌。其余绘制、错误码与 v3.30 一致。
+- 分享/文件/Provider/Preview/Guard 未改。
+
+### 8.5 测试
+`postcard_render_test.py` 本次：`checks=456 failures=0` + 真实 SDK 编译通过 + 四项静态核对通过；样张 JSON：`postcard_sample.json`（盲盒默认）、`postcard_sample_today.json`（那年今日默认）、`postcard_sample_blindbox_meta.json`（盲盒+地点+文案+隐藏年份）。

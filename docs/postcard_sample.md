@@ -175,3 +175,16 @@ python3 postcard_render_test.py
 ```
 
 需要：JDK 17+（`javac`/`java`）、`/opt/android-sdk/platforms/android-34/android.jar`。脚本先真实 SDK 编译全部模块，再以手写 Android 内存替身跑原生探针（含本文件全部样例断言）、最后静态核对主工程现有文件未被改动。不触真实媒体、不写相册。
+
+---
+
+## 5. v3.31 改版样例（t6yinv，以此为准；上文 v3.30 样例已过时）
+
+- 模板列表 `postcardTemplates()` → `[{"id":"blindbox","name":"回忆盲盒","version":2},{"id":"today","name":"那年今日","version":2}]`。
+- 请求 payload 示例（盲盒 + 地点 + 文案）：
+  `{"template":"blindbox","caption":"那天傍晚的西湖，风很大，但我们谁都没说冷。","year":"","showYear":false,"fullDate":"2025.11.14","time":"16:28","sourceLabel":"回忆盲盒","city":"杭州","showLocation":true}`
+  → 标题「回忆盲盒」、日期 `11.14`、时间 `16:28`、附加行「杭州」与文案（34px、逐行 +46、末行 1400）、无「N 年前」标签；照片区因 2 行附加行底边上移到 1222。
+- 2 行附加行时：日期/时间基线 1296，附加首行 1354，末行 1400，品牌 1400；4 行时日期 1204、照片底 1130。
+- 失败样例：`template:"shiguang"` → `bad_template`；`sourceLabel:"那年今日"` 配 `template:"blindbox"` → `bad_source`；`time:"25:00"`/`"9:5"`/`"1660"` → `bad_time`；`caption` 61 码点或 `city` 21 码点 → `text_too_long`。
+- 旧模板 id 与新字段对应：`shiguang` 已废弃（由接入方按入口映射为 `today` 或 `blindbox`）；`year` 可传数字或「N 年前」；新增 `time`。
+- 样张 JSON（测试桩真实坐标）：`postcard_sample.json`、`postcard_sample_today.json`、`postcard_sample_blindbox_meta.json`。
