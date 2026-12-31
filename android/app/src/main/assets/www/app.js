@@ -241,7 +241,7 @@ function cardThumbUrl(a) {
   function pickRandomOldAsset() {
     if (!S.assets.length) return null;
     var now = Date.now();
-    var unprocessed = S.assets.filter(function (a) { return !isProcessed(a); });
+    var unprocessed = S.assets.filter(function (a) { return !isProcessed(a) && !isFoldedForDisplay(a); });
     var old = unprocessed.filter(function (a) { return (now - (a.d || 0)) > 365 * 864e5; });
     var pool = old.length ? old : unprocessed;
     if (!pool.length) return null;
@@ -286,7 +286,7 @@ function cardThumbUrl(a) {
     var out = [];
     for (var i = 0; i < S.assets.length; i++) {
       var a = S.assets[i];
-      if (!isProcessed(a) && !isCompanionVideo(a)) out.push(a);
+      if (!isProcessed(a) && !isFoldedForDisplay(a)) out.push(a);
     }
     return out;
   }
@@ -3124,7 +3124,7 @@ function cardThumbUrl(a) {
     var prevShown = S.memory.shownId || 0;
     var mode = S.memory.mode === 'today' ? 'today' : 'random';
     $('memoryTitle').textContent = mode === 'today' ? '那年今日' : '回忆盲盒';
-    var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x) && !isCompanionVideo(x); });
+    var list = (S.memory.list || []).filter(function (x) { return x && !isProcessed(x) && !isFoldedForDisplay(x); });
     if (list.length !== (S.memory.list || []).length) {
       S.memory.list = list;
       if ((S.memory.idx || 0) >= list.length) S.memory.idx = 0;
@@ -4085,7 +4085,7 @@ function cardThumbUrl(a) {
     var out = [];
     for (var i = 0; i < S.assets.length; i++) {
       var a = S.assets[i];
-      if (S.state.gone[a.id] || isCompanionVideo(a)) continue;
+      if (S.state.gone[a.id] || isFoldedForDisplay(a)) continue;
       out.push(a);
     }
     return out;
@@ -4620,6 +4620,12 @@ function cardThumbUrl(a) {
     var owner = S.byId ? S.byId[a.liveOf] : null;
     if (!owner || owner.t !== 'i' || String(owner.liveVid) !== String(a.id)) return false;
     return !!liveCompanionOf(owner);
+  }
+  function isFoldedForDisplay(a) {
+    // 扫描未完成前保持展示稳定：未结算的附片先按普通项计数，只标记“实况核对中”，
+    // 扫描完成后由 applyLiveScanRefresh 统一折叠并重算一次，避免边扫边掉数字。
+    if (!S.liveScanSettled) return false;
+    return isCompanionVideo(a);
   }
   function liveScanCandidates() {
     var out = [], seen = {};
@@ -5553,7 +5559,7 @@ function cardThumbUrl(a) {
     var pending = S.pending || [];
     var st = stats();
     var totalAll = st.total;
-    var processed = Math.max(0, totalAll - pending.length);
+    var processed = st.keep + st.filed + st.trash;
     var pct = totalAll ? Math.round(processed * 100 / totalAll) : 0;
     if (pending.length > 0 && pct >= 100) pct = 99;
     var nPhoto = 0, nVideo = 0, nShot = 0, nLarge = 0;
@@ -5593,6 +5599,7 @@ function cardThumbUrl(a) {
         '<div class="hero-stats" role="button" tabindex="0" data-open-stats="home" aria-label="待整理 ' + fmtNum(pending.length) + ' 项，查看整理统计">' +
           '<div class="hero-top"><span class="hero-label">待整理</span>' +
             (S.perm === 'partial' ? '<small class="hero-note">仅统计已授权内容</small>' : '') +
+            (!S.liveScanSettled ? '<small class="hero-note">实况核对中</small>' : '') +
             '<div class="hero-number"><b class="hero-count">' + fmtNum(pending.length) + '</b><span class="hero-unit">项</span></div></div>' +
           '<div class="hero-bar"><i style="width:' + pct + '%"></i></div>' +
           '<div class="hero-foot"><span>已处理 ' + fmtNum(processed) + '</span><span>' + pct + '%</span></div>' +
@@ -7386,6 +7393,7 @@ function cardThumbUrl(a) {
     var partial = S.perm === 'partial';
     var html = '';
     if (partial) html += '<div class="stats-partial">' + icon('photos') + '<span>仅统计已授权内容</span></div>';
+    if (!S.liveScanSettled) html += '<div class="stats-partial">' + icon('clock') + '<span>实况核对中，统计将在核对完成后校准</span></div>';
     html += '<div class="sx-head">相册概览</div><div class="sx-card">';
     if (!st.total) {
       html += '<div class="stats-empty">还没有可统计的相册内容</div>';
@@ -7648,7 +7656,7 @@ function cardThumbUrl(a) {
       if (a) { S.memory.lastId = a.id; haptic(8); } else S.memory.cleared = true;
     } else {
       var allToday = todayMemories();
-      S.memory.docList = allToday.filter(function (x) { return !isProcessed(x) && !isCompanionVideo(x); });
+      S.memory.docList = allToday.filter(function (x) { return !isProcessed(x) && !isFoldedForDisplay(x); });
       S.memory.list = S.memory.docList.slice();
       if (!S.memory.list.length) S.memory.cleared = allToday.length > 0;
     }
