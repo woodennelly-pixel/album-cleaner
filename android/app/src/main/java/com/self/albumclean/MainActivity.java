@@ -185,6 +185,7 @@ public class MainActivity extends Activity {
     private volatile int dupTask = 0;
     private volatile boolean keepAwake = false;
     private volatile boolean resumed = true;
+    private StoryStore storyStore;
 
     private static class Asset {
         long id; // composite: (rawId << 1) | (video ? 1 : 0)
@@ -215,6 +216,7 @@ public class MainActivity extends Activity {
         };
 
         webView = new WebView(this);
+        storyStore = new StoryStore(this);
         applySystemBars();
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -1150,6 +1152,7 @@ public class MainActivity extends Activity {
                 o.put("b", a.bucket);
                 o.put("bid", a.bucketId);
                 o.put("p", a.path);
+                o.put("vol", a.volume == null ? "" : a.volume);
                 o.put("m", a.mime);
                 o.put("sc", a.screenshot);
                 o.put("fav", a.favorite);
@@ -2560,6 +2563,9 @@ public class MainActivity extends Activity {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         String state = verifyAfterPurge(sn);
+                        if ("deleted".equals(state) && !sn.video && storyStore != null) {
+                            storyStore.forgetDeleted(sn.volume, sn.rawId);
+                        }
                         String note;
                         if ("deleted".equals(state)) note = "系统已确认请求，媒体库当前查不到这一项";
                         else if ("stillTrashed".equals(state)) note = "系统已返回，但这一项仍在系统回收站";
@@ -2590,7 +2596,10 @@ public class MainActivity extends Activity {
                         for (int i = 0; i < batch.size(); i++) {
                             PurgeSnapshot sn = batch.get(i);
                             String st = verifyAfterPurge(sn);
-                            if ("deleted".equals(st)) deleted++;
+                            if ("deleted".equals(st)) {
+                                deleted++;
+                                if (!sn.video && storyStore != null) storyStore.forgetDeleted(sn.volume, sn.rawId);
+                            }
                             else if ("stillTrashed".equals(st)) still++;
                             else if ("exists".equals(st)) exists++;
                             else unknown++;
@@ -3894,7 +3903,71 @@ public class MainActivity extends Activity {
 
     // ---------- bridge ----------
 
+    private void deliverStoryResult(final String json) {
+        if (webView == null) return;
+        final String js = "window.onStoryResult && window.onStoryResult(" + JSONObject.quote(json) + ")";
+        webView.post(new Runnable() {
+            @Override public void run() {
+                try { if (webView != null) webView.evaluateJavascript(js, null); }
+                catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private boolean storyTargetInIndex(JSONObject req) {
+        try {
+            long id = req.optLong("id", 0L);
+            if (id <= 0 || (id & 1L) != 0) return false;
+            if (!idToVol.containsKey(id) || !idToPath.containsKey(id)
+                    || !idToName.containsKey(id) || !idToSize.containsKey(id)
+                    || !idToDate.containsKey(id)) return false;
+            Long size = idToSize.get(id);
+            Long date = idToDate.get(id);
+            if (size == null || date == null) return false;
+            String vol = idToVol.get(id);
+            String path = idToPath.get(id);
+            String name = idToName.get(id);
+            if (vol == null || path == null || name == null) return false;
+            return vol.equals(req.optString("vol", ""))
+                    && path.equals(req.optString("p", ""))
+                    && name.equals(req.optString("n", ""))
+                    && size.longValue() == req.optLong("s", -1L)
+                    && date.longValue() == req.optLong("d", -1L);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private class Bridge {
+        @JavascriptInterface
+        public void storyRequest(String requestJson) {
+            if (storyStore == null) return;
+            JSONObject req = null;
+            try { req = new JSONObject(requestJson == null ? "" : requestJson); }
+            catch (Throwable ignored) {}
+            if (req == null || !storyTargetInIndex(req)) {
+                try {
+                    JSONObject res = new JSONObject();
+                    if (req != null) {
+                        res.put("reqId", req.optString("reqId", ""));
+                        res.put("op", req.optString("op", ""));
+                        res.put("id", req.optLong("id", 0L));
+                        res.put("gen", req.optLong("gen", 0L));
+                    }
+                    res.put("ok", false);
+                    res.put("status", "unavailable");
+                    res.put("message", "照片已不在当前索引中，请刷新相册后重试");
+                    deliverStoryResult(res.toString());
+                } catch (Throwable ignored) {}
+                return;
+            }
+            storyStore.handleAsync(requestJson, new StoryStore.Callback() {
+                @Override public void onResult(final String json) {
+                    deliverStoryResult(json);
+                }
+            });
+        }
+
         @JavascriptInterface
         public String getState() {
             try {
@@ -4641,6 +4714,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         scanCancel = true;
+        if (storyStore != null) storyStore.shutdown();
         Dialog vd = videoDialog;
         videoDialog = null;
         if (vd != null) {

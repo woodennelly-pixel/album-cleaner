@@ -252,6 +252,36 @@
   <div class="pv-foot"><div class="pv-tip" id="pvTip">左右滑动切换</div><div class="pv-meta" id="pvMeta"></div><div class="pv-actions" id="pvActions"></div></div>
 </div>
 
+<div id="storySheet" class="sheet-wrap hidden" role="dialog" aria-modal="true" aria-labelledby="storyTitle">
+  <div class="sheet-backdrop" data-close="story"></div>
+  <div class="sheet story-sheet">
+    <div class="sheet-head">
+      <div class="sheet-grip"></div>
+      <div class="sheet-title" id="storyTitle">照片故事</div>
+      <button class="icon-btn sheet-close" id="storyCloseBtn" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="story-body">
+      <div class="story-target">
+        <img id="storyThumb" alt="" draggable="false">
+        <div class="story-target-meta">
+          <div class="story-target-name" id="storyTargetName"></div>
+          <div class="story-target-sub" id="storyTargetSub"></div>
+        </div>
+      </div>
+      <div class="story-state" id="storyState" role="status" aria-live="polite"></div>
+      <textarea id="storyInput" class="story-input" rows="6" placeholder="写一段只属于这张照片的话…" autocomplete="off" autocorrect="off" spellcheck="false" disabled></textarea>
+      <div class="story-count" id="storyCount">0/500</div>
+      <div class="story-msg" id="storyMsg" role="status" aria-live="polite"></div>
+      <div class="story-actions">
+        <button class="btn story-delete hidden" id="storyDeleteBtn" type="button">删除故事</button>
+        <button class="btn" id="storyCancelBtn" type="button">关闭</button>
+        <button class="btn primary" id="storySaveBtn" type="button">保存</button>
+      </div>
+      <div class="story-privacy">故事仅保存在这台设备上，清除应用数据或卸载后会丢失。只保存文字，不会改动原照片。</div>
+    </div>
+  </div>
+</div>
+
 <div id="albumSheet" class="sheet-wrap hidden">
   <div class="sheet-backdrop" data-close="album"></div>
   <div class="sheet">

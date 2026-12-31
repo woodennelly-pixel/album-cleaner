@@ -54,7 +54,8 @@
     deckTouching: false,
     deckSwipeCancel: null,
     theme: 'system',
-    update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' }
+    update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' },
+    story: { open: false, gen: 0, reqSeq: 0, reqId: '', op: '', targetId: 0, target: null, identity: null, original: '', rev: 0, exists: false, loading: false, loadedOk: false, saving: false, deleting: false, saveText: '' }
   };
 
   var THRESH = 100;
@@ -3203,6 +3204,7 @@ function cardThumbUrl(a) {
       '<button class="btn primary" data-mem-again="1">' + icon(mode === 'today' ? 'forward' : 'shuffle') + (mode === 'today' ? '看下一张' : '再翻一张') + '</button>' +
       '<button class="btn" data-mem-open="' + a.id + '">' + icon('open') + '看大图</button>' +
       '</div>';
+    if (storyEligible(a)) html += '<button class="btn mem-story-btn" data-mem-story="' + a.id + '">' + icon('book') + '照片故事</button>';
     html += '<button class="btn text mem-clean" data-mem-clean="' + esc(monthKey(a.d)) + '">整理这个月（' + esc(monthLabel(monthKey(a.d))) + '）</button>';
     html += '</div>';
     box.innerHTML = html;
@@ -3427,6 +3429,13 @@ function cardThumbUrl(a) {
 
   function onMemoryClick(e) {
     if (performance.now() < (S.memSuppressClick || 0)) { e.preventDefault(); return; }
+    var storyBtn = e.target.closest('[data-mem-story]');
+    if (storyBtn) {
+      var sid = parseInt(storyBtn.getAttribute('data-mem-story'), 10);
+      var sa = S.byId[sid];
+      if (sa) openStoryEditor(sa);
+      return;
+    }
     if (e.target.closest('[data-mem-random]')) { S.memory.shownId = 0; openMemory('random'); return; }
     if (e.target.closest('[data-mem-back]')) { goBack(); return; }
     var openBtn = e.target.closest('[data-mem-open]');
@@ -3609,18 +3618,20 @@ function cardThumbUrl(a) {
     if (S.screen !== 'home') { goBack(); return; }
   };
 
-  function confirmBox(title, msg, okText, fn, kind, cancelFn) {
+  function confirmBox(title, msg, okText, fn, kind, cancelFn, cancelText) {
     S.confirmFn = fn;
     S.confirmKind = kind || '';
     S.confirmCancelFn = cancelFn || null;
     $('confirmTitle').textContent = title;
     $('confirmMsg').textContent = msg;
     $('confirmOk').textContent = okText || '确定';
+    $('confirmCancel').textContent = cancelText || '取消';
     $('confirm').classList.remove('hidden');
     syncBack();
   }
   function closeConfirm() {
     $('confirm').classList.add('hidden');
+    $('confirmCancel').textContent = '取消';
     var cfn = S.confirmCancelFn;
     S.confirmFn = null;
     S.confirmKind = '';
@@ -3631,6 +3642,7 @@ function cardThumbUrl(a) {
   function onConfirmOk() {
     var fn = S.confirmFn;
     $('confirm').classList.add('hidden');
+    $('confirmCancel').textContent = '取消';
     S.confirmFn = null;
     S.confirmKind = '';
     S.confirmCancelFn = null;
@@ -4678,6 +4690,7 @@ function cardThumbUrl(a) {
     if (S.cardAnim || S.decisionLock || S.deckTouching || S.sliderDrag || S.sliderPreview != null || S.busy) return true;
     if (S.memory && S.memory.drag) return true;
     if (sheetVisible('albumSheet')) return true;
+    if ((S.story && S.story.open) || sheetVisible('storySheet')) return true;
     var pv = $('preview');
     if (pv && !pv.classList.contains('hidden')) return true;
     var fly = $('flyLayer');
@@ -5354,6 +5367,7 @@ function cardThumbUrl(a) {
       btns = '<button class="btn keep" data-pv="keep">' + icon('heart') + '<span>保留</span></button>' +
         '<button class="btn danger" data-pv="trash">' + icon('trash') + '<span>待删</span></button>' +
         '<button class="btn" data-pv="album">' + icon('folder') + '<span>归档</span></button>' +
+        (storyEligible(a) ? '<button class="btn" data-pv="story">' + icon('book') + '<span>故事</span></button>' : '') +
         '<button class="btn" data-pv="open" aria-label="用系统应用打开">' + icon('open') + '<span>打开</span></button>';
     }
     $('pvActions').innerHTML = btns;
@@ -5384,6 +5398,11 @@ function cardThumbUrl(a) {
     a = cur;
     if (isCompanionVideo(a) && act !== 'open') {
       toast('实况附片仅供预览');
+      return;
+    }
+    if (act === 'story') {
+      if (!storyEligible(a)) { toast('仅普通照片可以写故事'); return; }
+      openStoryEditor(a);
       return;
     }
     if (act === 'open') {
@@ -7613,6 +7632,7 @@ function cardThumbUrl(a) {
     if (a.s != null) rows.push(['大小', fmtSize(a.s)]);
     if (a.t === 'v' && a.du) rows.push(['时长', fmtDur(a.du)]);
     rows.push(['相册', albumLabel(albumKeyOf(a))]);
+    var storyEligibleFlag = storyEligible(a);
     var loc = locCached(a);
     var locText;
     if (loc) locText = loc;
@@ -7627,6 +7647,7 @@ function cardThumbUrl(a) {
     }
     h += '</div>';
     if (companion) h += '<button type="button" class="btn block info-live-btn" id="infoLiveCompanion">查看实况附片</button>';
+    if (storyEligibleFlag) h += '<div class="info-row info-story-row"><span>照片故事</span><button type="button" class="btn small" data-info-story="' + a.id + '">写故事 / 看故事</button></div>';
     return h;
   }
   function renderInfoSheet(a) {
@@ -7674,6 +7695,385 @@ function cardThumbUrl(a) {
     S.infoTarget = null;
     S.infoCustom = false;
   }
+
+  // ---------- 照片故事（仅本地私有文字） ----------
+
+  var STORY_MAX_CHARS = 500;
+  var STORY_MAX_BYTES = 2000;
+  function storySupported() {
+    return !!(window.bridge && typeof window.bridge.storyRequest === 'function');
+  }
+  function storyEligible(a) {
+    if (!storySupported()) return false;
+    if (!a || a.t !== 'i') return false;
+    if (isCompanionVideo(a)) return false;
+    if (!validAccessible(a)) return false;
+    if (S.state && S.state.trash && S.state.trash[a.id]) return false;
+    if (S.state && S.state.gone && S.state.gone[a.id]) return false;
+    return true;
+  }
+
+  function storyIdentityOf(a) {
+    return {
+      vol: String(a && a.vol || ''),
+      p: String(a && a.p || ''),
+      n: String(a && a.n || ''),
+      s: Number(a && a.s || 0),
+      d: Number(a && a.d || 0)
+    };
+  }
+
+  function storyReqId() {
+    S.story.reqSeq = (S.story.reqSeq || 0) + 1;
+    return 'st' + S.story.reqSeq + '-' + Date.now();
+  }
+
+  function storyNormalizeText(raw) {
+    var v = String(raw == null ? '' : raw);
+    return v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  }
+
+  function storyClampText(raw) {
+    var arr = Array.from(storyNormalizeText(raw));
+    if (arr.length > STORY_MAX_CHARS) arr = arr.slice(0, STORY_MAX_CHARS);
+    return arr.join('');
+  }
+
+  function storyUtf8Bytes(text) {
+    try {
+      if (window.TextEncoder) return new TextEncoder().encode(text).length;
+    } catch (e) {}
+    return unescape(encodeURIComponent(text)).length;
+  }
+
+  function updateStoryCount() {
+    var el = $('storyCount');
+    var input = storyInputEl();
+    if (!el) return;
+    var text = input ? input.value : '';
+    el.textContent = Array.from(text).length + '/' + STORY_MAX_CHARS;
+  }
+
+  function setStoryState(text) {
+    var el = $('storyState');
+    if (el) el.textContent = text || '';
+  }
+
+  function setStoryMsg(text, kind) {
+    var el = $('storyMsg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'story-msg' + (kind === 'err' ? ' err' : (kind === 'ok' ? ' ok' : ''));
+  }
+
+  function storyInputEl() { return $('storyInput'); }
+
+  function updateStoryDirty() {
+    var st = S.story;
+    if (!st.open || !st.loadedOk || st.loading || st.saving || st.deleting) return;
+    var input = storyInputEl();
+    if (!input) return;
+    var clean = storyNormalizeText(input.value);
+    var clamped = storyClampText(clean);
+    if (clean !== input.value || clamped !== input.value) input.value = clamped;
+    updateStoryCount();
+    if (input.value !== st.original) setStoryMsg('有未保存的修改', '');
+    else if (st.exists) setStoryMsg('', '');
+    else setStoryMsg('', '');
+  }
+
+  function updateStoryButtons() {
+    var st = S.story;
+    var saveBtn = $('storySaveBtn'), delBtn = $('storyDeleteBtn'), cancelBtn = $('storyCancelBtn'), closeBtn = $('storyCloseBtn');
+    var input = storyInputEl();
+    var ready = st.open && st.loadedOk && !st.loading;
+    if (saveBtn) {
+      saveBtn.disabled = !ready || st.saving || st.deleting;
+      saveBtn.textContent = st.saving ? '保存中…' : '保存';
+    }
+    if (delBtn) {
+      delBtn.classList.toggle('hidden', !(st.open && st.exists && st.loadedOk));
+      delBtn.disabled = st.saving || st.deleting || st.loading;
+      delBtn.textContent = st.deleting ? '删除中…' : '删除故事';
+    }
+    if (cancelBtn) cancelBtn.disabled = st.saving || st.deleting;
+    if (closeBtn) closeBtn.disabled = st.saving || st.deleting;
+    if (input) {
+      input.disabled = !st.open || !st.loadedOk || st.loading || st.saving || st.deleting;
+      input.readOnly = st.saving || st.deleting;
+    }
+  }
+
+  function storyCall(payload) {
+    var st = S.story;
+    try {
+      if (!window.bridge || typeof window.bridge.storyRequest !== 'function') throw new Error('missing');
+      window.bridge.storyRequest(JSON.stringify(payload));
+    } catch (e) {
+      if (window.onStoryResult) window.onStoryResult(JSON.stringify({
+        reqId: payload.reqId, op: payload.op, gen: payload.gen, id: payload.id, ok: false,
+        status: 'error', message: '当前版本不支持故事存储'
+      }));
+    }
+  }
+
+  function openStoryEditor(a) {
+    if (S.story.open) return;
+    if (!storyEligible(a)) { toast('仅普通照片可以写故事'); return; }
+    var st = S.story;
+    var ident = storyIdentityOf(a);
+    st.open = true;
+    st.gen = (st.gen || 0) + 1;
+    st.targetId = a.id;
+    st.target = a;
+    st.identity = ident;
+    st.original = '';
+    st.rev = 0;
+    st.exists = false;
+    st.loading = true;
+    st.loadedOk = false;
+    st.saving = false;
+    st.deleting = false;
+    st.saveText = '';
+    st.op = 'get';
+    st.reqId = storyReqId();
+    var thumb = $('storyThumb');
+    if (thumb) thumb.src = previewThumbUrl(a);
+    var nameEl = $('storyTargetName');
+    if (nameEl) nameEl.textContent = a.n || '未命名';
+    var subEl = $('storyTargetSub');
+    if (subEl) subEl.textContent = (a.d ? dateTimeLabel(a.d) : '日期未知') + ' · ' + fmtSize(a.s);
+    var input = storyInputEl();
+    if (input) { input.value = ''; input.disabled = true; input.readOnly = false; }
+    updateStoryCount();
+    setStoryState('正在读取已保存的故事…');
+    setStoryMsg('', '');
+    updateStoryButtons();
+    var sheet = $('storySheet');
+    if (sheet) sheet.classList.remove('hidden');
+    syncBack();
+    var payload = {
+      reqId: st.reqId, op: 'get', gen: st.gen, id: a.id,
+      vol: ident.vol, p: ident.p, n: ident.n, s: ident.s, d: ident.d
+    };
+    storyCall(payload);
+  }
+
+  function finishStoryClose() {
+    var st = S.story;
+    if (!st) return;
+    st.open = false;
+    st.gen = (st.gen || 0) + 1;
+    st.reqId = '';
+    st.op = '';
+    st.targetId = 0;
+    st.target = null;
+    st.identity = null;
+    st.original = '';
+    st.rev = 0;
+    st.exists = false;
+    st.loading = false;
+    st.loadedOk = false;
+    st.saving = false;
+    st.deleting = false;
+    st.saveText = '';
+    var sheet = $('storySheet');
+    if (sheet) sheet.classList.add('hidden');
+    var input = storyInputEl();
+    if (input) { input.value = ''; input.disabled = true; input.readOnly = false; }
+    updateStoryCount();
+    setStoryState('');
+    setStoryMsg('', '');
+    syncBack();
+    if (S.liveScanDone && !S.liveScanSettled) scheduleLiveScanRefresh(S.liveScanGen);
+  }
+
+  function forceCloseStory() {
+    if (S.confirmKind === 'story-discard' || S.confirmKind === 'story-delete') closeConfirm();
+    if (S.story && S.story.open) finishStoryClose();
+  }
+
+  function requestCloseStory() {
+    var st = S.story;
+    if (!st || !st.open) return;
+    if (st.saving || st.deleting) return;
+    if (st.loading) { finishStoryClose(); return; }
+    var input = storyInputEl();
+    if (input && input.value !== st.original) {
+      confirmBox('还没保存这段故事', '关闭后这次修改会丢失。', '放弃修改', function () {
+        finishStoryClose();
+      }, 'story-discard', null, '继续编辑');
+      return;
+    }
+    finishStoryClose();
+  }
+
+  function saveStory() {
+    var st = S.story;
+    if (!st || !st.open || st.loading || st.saving || st.deleting || !st.loadedOk) return;
+    var input = storyInputEl();
+    if (!input) return;
+    var text = storyClampText(input.value);
+    input.value = text;
+    updateStoryCount();
+    if (!text.trim()) {
+      setStoryMsg(st.exists ? '故事内容不能为空；要删除请用「删除故事」。' : '先写一点内容再保存。', 'err');
+      return;
+    }
+    if (storyUtf8Bytes(text) > STORY_MAX_BYTES) {
+      setStoryMsg('故事最多 ' + STORY_MAX_CHARS + ' 个字，且不超过 ' + STORY_MAX_BYTES + ' 字节。', 'err');
+      return;
+    }
+    st.saveText = text;
+    st.saving = true;
+    st.op = 'save';
+    st.reqId = storyReqId();
+    input.value = text;
+    updateStoryButtons();
+    setStoryMsg('正在保存…', '');
+    storyCall({
+      reqId: st.reqId, op: 'save', gen: st.gen, id: st.targetId,
+      vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d,
+      expectedRev: st.rev, text: text
+    });
+  }
+
+  function deleteStoryNow() {
+    var st = S.story;
+    if (!st || !st.open || !st.exists || st.loading || st.saving || st.deleting) return;
+    st.deleting = true;
+    st.op = 'delete';
+    st.reqId = storyReqId();
+    updateStoryButtons();
+    setStoryMsg('正在删除…', '');
+    storyCall({
+      reqId: st.reqId, op: 'delete', gen: st.gen, id: st.targetId,
+      vol: st.identity.vol, p: st.identity.p, n: st.identity.n, s: st.identity.s, d: st.identity.d,
+      expectedRev: st.rev
+    });
+  }
+
+  function askDeleteStory() {
+    var st = S.story;
+    if (!st || !st.open || !st.exists || st.loading || st.saving || st.deleting) return;
+    confirmBox('删除这段故事？', '只删除这段文字，照片会保留。删除后无法恢复。', '删除故事', function () {
+      deleteStoryNow();
+    }, 'story-delete', function () {
+      var input = storyInputEl();
+      if (input && !input.disabled) { try { input.focus(); } catch (e) {} }
+    });
+  }
+
+  window.onStoryResult = function (raw) {
+    var st = S.story;
+    if (!st || !st.open) return;
+    var res;
+    try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return; }
+    if (!res) return;
+    if (String(res.reqId || '') !== String(st.reqId || '')) return;
+    if (Number(res.gen) !== Number(st.gen)) return;
+    if (Number(res.id) !== Number(st.targetId)) return;
+    if (String(res.op || '') !== String(st.op || '')) return;
+    var op = st.op;
+    var input = storyInputEl();
+    if (!res.ok) {
+      var msg = res.message || '操作失败，请重试';
+      if (op === 'get') {
+        st.loading = false;
+        st.loadedOk = false;
+        setStoryState('');
+        setStoryMsg(msg, 'err');
+      } else if (op === 'save') {
+        st.saving = false;
+        if (res.status === 'conflict' && Number(res.rev) > 0) {
+          var latestText = String(res.text == null ? '' : res.text);
+          var latestRev = Number(res.rev) || 0;
+          setStoryMsg(res.message || '故事已在其他窗口更新', 'err');
+          updateStoryButtons();
+          confirmBox('故事已在其他窗口更新', '载入最新会替换当前草稿；选择保留我的草稿后，再次保存将覆盖最新内容。', '载入最新', function () {
+            if (!S.story || !S.story.open || !S.story.loadedOk) return;
+            st.rev = latestRev;
+            st.exists = true;
+            st.original = latestText;
+            var cur = storyInputEl();
+            if (cur) cur.value = st.original;
+            updateStoryCount();
+            setStoryState('已保存的故事');
+            setStoryMsg('已载入最新内容', 'ok');
+            updateStoryButtons();
+            syncBack();
+          }, 'story-conflict', function () {
+            if (!S.story || !S.story.open) return;
+            st.rev = latestRev;
+            st.exists = true;
+            setStoryMsg('已保留草稿；再次保存将覆盖最新内容', '');
+            updateStoryButtons();
+          }, '保留我的草稿');
+          return;
+        }
+        setStoryMsg(msg, 'err');
+      } else if (op === 'delete') {
+        st.deleting = false;
+        setStoryMsg(msg, 'err');
+      }
+      updateStoryButtons();
+      return;
+    }
+    if (op === 'get') {
+      st.loading = false;
+      st.loadedOk = true;
+      if (res.status === 'stored') {
+        st.exists = true;
+        st.rev = Number(res.rev) || 0;
+        st.original = String(res.text == null ? '' : res.text);
+        if (input) input.value = st.original;
+        updateStoryCount();
+        setStoryState('已保存的故事');
+        setStoryMsg('', '');
+      } else if (res.status === 'empty') {
+        st.exists = false;
+        st.rev = 0;
+        st.original = '';
+        if (input) input.value = '';
+        updateStoryCount();
+        setStoryState('还没有故事，写下第一句吧。');
+        setStoryMsg('', '');
+      } else {
+        st.loadedOk = false;
+        setStoryState('');
+        setStoryMsg('读取故事失败，请重试', 'err');
+      }
+      updateStoryButtons();
+      if (st.loadedOk && input) { try { input.focus(); } catch (e) {} }
+      syncBack();
+      return;
+    }
+    if (op === 'save') {
+      st.saving = false;
+      st.loadedOk = true;
+      st.exists = true;
+      st.rev = Number(res.rev) || st.rev;
+      st.original = String(res.text == null ? st.saveText : res.text);
+      if (input) input.value = st.original;
+      updateStoryCount();
+      setStoryState('已保存的故事');
+      setStoryMsg('已保存', 'ok');
+      updateStoryButtons();
+      syncBack();
+      return;
+    }
+    if (op === 'delete') {
+      st.deleting = false;
+      if (res.status === 'deleted' || res.status === 'empty') {
+        finishStoryClose();
+        toast('故事已删除，照片已保留');
+      } else {
+        setStoryMsg(res.message || '删除失败，请重试', 'err');
+        updateStoryButtons();
+      }
+      return;
+    }
+  };
 
   // ---------- memory: today set consistency (P2-06) ----------
 
@@ -7846,6 +8246,7 @@ function cardThumbUrl(a) {
     if (S.similar.status === 'scanning') { try { window.bridge.cancelSimilarScan(); } catch (e) {} }
     S.similar.status = 'idle';
     resetSimilarResults();
+    if (S.story && S.story.open) forceCloseStory();
     closePreview();
     S.previewOverride = null;
     if (S.infoTarget || sheetCtl.info && sheetCtl.info.isOpen()) { closeInfoSheet(); }
@@ -8444,7 +8845,7 @@ function cardThumbUrl(a) {
     var overlay = !$('preview').classList.contains('hidden') ||
       sheetVisible('albumSheet') || sheetVisible('monthSheet') || sheetVisible('filterSheet') ||
       sheetVisible('infoSheet') || sheetVisible('themeSheet') || sheetVisible('orderSheet') ||
-      sheetVisible('locSheet') || sheetVisible('textSheet') ||
+      sheetVisible('locSheet') || sheetVisible('textSheet') || sheetVisible('storySheet') ||
       !$('confirm').classList.contains('hidden') ||
       !$('updateDialog').classList.contains('hidden');
     var need = overlay || S.screen !== 'home';
@@ -8454,6 +8855,7 @@ function cardThumbUrl(a) {
     if (window.bridge && window.bridge.closeVideoIfOpen && window.bridge.closeVideoIfOpen()) return;
     if (!$('updateDialog').classList.contains('hidden')) { closeUpdateDialog(); return; }
     if (!$('confirm').classList.contains('hidden')) { closeConfirm(); return; }
+    if (sheetVisible('storySheet')) { requestCloseStory(); return; }
     if (!$('preview').classList.contains('hidden')) { closePreview(); return; }
     if (sheetVisible('albumSheet')) { closeAlbumSheet(); return; }
     if (sheetVisible('monthSheet')) { closeMonthSheet(); return; }
@@ -8617,6 +9019,19 @@ function cardThumbUrl(a) {
       playLiveOnce(true);
     });
     el = $('pvActions'); if (el) el.addEventListener('click', onPreviewAction);
+    el = $('storyCloseBtn'); if (el) el.addEventListener('click', requestCloseStory);
+    el = $('storyCancelBtn'); if (el) el.addEventListener('click', requestCloseStory);
+    el = $('storySaveBtn'); if (el) el.addEventListener('click', saveStory);
+    el = $('storyDeleteBtn'); if (el) el.addEventListener('click', askDeleteStory);
+    el = $('storyInput'); if (el) el.addEventListener('input', updateStoryDirty);
+    el = $('infoBody'); if (el) el.addEventListener('click', function (e) {
+      var sb = e.target.closest('[data-info-story]');
+      if (!sb) return;
+      var ia = S.infoTarget;
+      if (!ia || String(ia.id) !== String(sb.getAttribute('data-info-story'))) return;
+      closeInfoSheet();
+      openStoryEditor(ia);
+    });
     el = $('albumQuick'); if (el) el.addEventListener('click', onAlbumPick);
     el = $('albumList'); if (el) el.addEventListener('click', onAlbumPick);
     el = $('albumNewBtn'); if (el) el.addEventListener('click', onAlbumNew);
@@ -8650,7 +9065,8 @@ function cardThumbUrl(a) {
         var fn = which === 'album' ? closeAlbumSheet : which === 'month' ? closeMonthSheet
           : which === 'filter' ? closeFilterSheet : which === 'info' ? closeInfoSheet
           : which === 'theme' ? closeThemeSheet : which === 'order' ? closeOrderSheet
-          : which === 'loc' ? closeLocSheet : which === 'text' ? closeTextSheet : null;
+          : which === 'loc' ? closeLocSheet : which === 'text' ? closeTextSheet
+          : which === 'story' ? requestCloseStory : null;
         if (fn) bd.addEventListener('click', fn);
       })(backdrops[i]);
     }
