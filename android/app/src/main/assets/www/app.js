@@ -3950,7 +3950,7 @@ function cardThumbUrl(a) {
   var LS_LOC = 'albumclean_loc_cache_v2';
   var LS_HINT_N = 'albumclean_hint_count_v1';
   var V16_DEF = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline' };
-  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30 };
+  S.prefs = { order: 'newest', vibrate: true, keepAwake: false, showInfo: true, locNet: false, location: 'offline', deepSens: 'standard', deepCats: { blur: true, dark: true, bright: true, accidental: true }, protectedDirs: [], recentDays: 30, liveCache: false };
   S.bp = null;
   S.simTask = 0;
   S.simWorker = null;
@@ -3958,11 +3958,21 @@ function cardThumbUrl(a) {
   S.hintCount = 0;
   S.locCache = {};
   S.liveCache = {};
+  S.liveHints = {};
+  S.liveCacheToken = 0;
+  S.liveCacheWaiting = false;
+  S.liveCachePolls = 0;
   S.liveErrFor = null;
   S.liveFailed = {};
   S.liveScanGen = 0;
   S.liveScanDone = true;
   S.liveScanSettled = true;
+  S.liveScanStart = 0;
+  S.liveScanSlow = false;
+  S.liveScanTotal = 0;
+  S.liveScanChecked = 0;
+  S.liveScanStats = { hits: 0, reads: 0, waitMs: 0 };
+  S.liveScanWaitStart = 0;
   S.locPending = {};
   S.locTried = {};
   S.locPermOk = null;
@@ -3991,10 +4001,18 @@ function cardThumbUrl(a) {
       };
       S.prefs.protectedDirs = Array.isArray(o.protectedDirs) ? o.protectedDirs.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 60) : [];
       S.prefs.recentDays = (o.recentDays === 0 || o.recentDays === 7 || o.recentDays === 14 || o.recentDays === 30 || o.recentDays === 90) ? o.recentDays : 30;
+      S.prefs.liveCache = o.liveCache === true;
     } catch (e) {}
   }
   function savePrefs() {
     try { localStorage.setItem(LS_PREF, JSON.stringify(S.prefs)); return true; } catch (e) { return false; }
+  }
+  function syncLiveCachePref() {
+    try {
+      if (window.bridge && typeof window.bridge.setLiveCacheEnabled === 'function') {
+        window.bridge.setLiveCacheEnabled(!!S.prefs.liveCache);
+      }
+    } catch (e) {}
   }
   function loadBp() {
     try {
@@ -4105,10 +4123,24 @@ function cardThumbUrl(a) {
     }
     S.byId = {};
     S.liveCache = {};
+    S.liveHints = {};
+    S.liveCacheToken = 0;
+    S.liveCacheWaiting = false;
+    S.liveCachePolls = 0;
     S.liveFailed = {};
     S.liveScanGen = (S.liveScanGen || 0) + 1;
     S.liveScanDone = false;
     S.liveScanSettled = false;
+    S.liveScanStart = 0;
+    S.liveScanSlow = false;
+    S.liveScanTotal = 0;
+    S.liveScanChecked = 0;
+    S.liveScanActive = false;
+    S.liveScanIds = {};
+    S.liveScanSeen = {};
+    S.liveScanStats = { hits: 0, reads: 0, waitMs: 0 };
+    S.liveScanWaitStart = 0;
+    if (S.liveSlowTimer) { clearTimeout(S.liveSlowTimer); S.liveSlowTimer = 0; }
     if (S.liveScanTimer) { clearTimeout(S.liveScanTimer); S.liveScanTimer = 0; }
     if (S.liveRefreshTimer) { clearTimeout(S.liveRefreshTimer); S.liveRefreshTimer = 0; }
     for (var i = 0; i < S.assets.length; i++) S.byId[S.assets[i].id] = S.assets[i];
@@ -4567,8 +4599,9 @@ function cardThumbUrl(a) {
     if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) return S.liveCache[k] || null;
     if (!S.liveFailed) S.liveFailed = {};
     if (S.liveFailed[k] && !(opts && opts.retry)) return null;
-    var info = null, answered = false;
+    var info = null, answered = false, bridgeCalled = false;
     if (window.bridge && window.bridge.liveInfo) {
+      bridgeCalled = true;
       try {
         var raw = window.bridge.liveInfo(a.id);
         if (raw != null && raw !== '') {
@@ -4578,6 +4611,11 @@ function cardThumbUrl(a) {
           } else if (typeof raw === 'object') info = raw;
         }
       } catch (e) { answered = false; info = null; }
+    }
+    if (bridgeCalled && S.liveScanActive && S.liveScanIds && S.liveScanIds[k] && !S.liveScanSeen[k]) {
+      S.liveScanSeen[k] = 1;
+      if (S.liveScanStats) S.liveScanStats.reads++;
+      S.liveScanChecked = Math.min(S.liveScanTotal, S.liveScanChecked + 1);
     }
     if (!answered || !livePairedInfoValid(a, info)) {
       if (!S.liveRaw) S.liveRaw = {};
@@ -4602,6 +4640,11 @@ function cardThumbUrl(a) {
   }
   function isLiveAsset(a) {
     if (!a || a.id == null || a.t === 'v') return false;
+    if (S.liveCacheWaiting) return false;
+    if (a.liveVid != null && S.liveHints && String(S.liveHints[String(a.id)]) === String(a.liveVid)) {
+      var hv = S.byId ? S.byId[a.liveVid] : null;
+      if (hv && hv.t === 'v' && String(hv.liveOf) === String(a.id)) return true;
+    }
     if (resolveLiveInfo(a)) return true;
     var k = String(a.id), raw = S.liveRaw && S.liveRaw[k];
     return !!(raw && raw.live === true);
@@ -4659,7 +4702,11 @@ function cardThumbUrl(a) {
     // 扫描未完成前保持展示稳定：未结算的附片先按普通项计数，只标记“实况核对中”，
     // 扫描完成后由 applyLiveScanRefresh 统一折叠并重算一次，避免边扫边掉数字。
     if (!S.liveScanSettled) return false;
-    return isCompanionVideo(a);
+    if (isCompanionVideo(a)) return true;
+    if (!a || a.t !== 'v' || a.liveOf == null || !S.liveHints) return false;
+    var owner = S.byId ? S.byId[a.liveOf] : null;
+    if (!owner || owner.t !== 'i' || String(owner.liveVid) !== String(a.id)) return false;
+    return String(S.liveHints[String(owner.id)]) === String(a.id);
   }
   function liveScanCandidates() {
     var out = [], seen = {};
@@ -4684,7 +4731,30 @@ function cardThumbUrl(a) {
     if (fly && fly.querySelector && fly.querySelector('.flying')) return true;
     return false;
   }
+  function liveScanNoteText(base) {
+    if (S.liveScanSettled) return '';
+    if (S.liveScanDone) return '核对完成，操作结束后更新';
+    if (S.liveScanSlow && S.liveScanTotal > 0) {
+      return base + ' · 已核对 ' + Math.min(S.liveScanChecked, S.liveScanTotal) + '/' + S.liveScanTotal + ' 组';
+    }
+    return base;
+  }
+  function updateLiveNotes() {
+    try {
+      var notes = document.querySelectorAll('[data-live-note]');
+      for (var i = 0; i < notes.length; i++) {
+        var el = notes[i], base = el.getAttribute('data-live-note') || '';
+        var txt = liveScanNoteText(base);
+        if (txt) { el.textContent = txt; el.style.display = ''; }
+        else { el.style.display = 'none'; }
+      }
+    } catch (e) {}
+  }
   function applyLiveScanRefresh() {
+    if (S.liveScanWaitStart) {
+      if (S.liveScanStats) S.liveScanStats.waitMs += Math.max(0, Date.now() - S.liveScanWaitStart);
+      S.liveScanWaitStart = 0;
+    }
     if (S.deep && S.deep.ready && S.deep.status !== 'scanning') deepRebuildCats();
     S.liveScanSettled = true;
     recomputeDeck();
@@ -4701,6 +4771,7 @@ function cardThumbUrl(a) {
       S.liveRefreshTimer = 0;
       if (gen !== S.liveScanGen) return;
       if (liveRefreshBlocked()) {
+        if (!S.liveScanWaitStart) S.liveScanWaitStart = Date.now();
         S.liveRefreshTimer = setTimeout(tick, 250);
         return;
       }
@@ -4710,13 +4781,86 @@ function cardThumbUrl(a) {
   }
   function finishLiveScan(gen) {
     if (gen !== S.liveScanGen) return;
+    if (S.liveSlowTimer) { clearTimeout(S.liveSlowTimer); S.liveSlowTimer = 0; }
     S.liveScanDone = true;
+    S.liveScanActive = false;
+    S.liveCacheWaiting = false;
+    S.liveScanIds = {};
+    S.liveScanChecked = S.liveScanTotal;
+    updateLiveNotes();
+    var tok = S.liveCacheToken;
+    S.liveCacheToken = 0;
+    if (tok && window.bridge && typeof window.bridge.liveCacheFinish === 'function') {
+      try { window.bridge.liveCacheFinish(tok); } catch (e) {}
+    }
     scheduleLiveScanRefresh(gen);
   }
   function startLiveScan() {
     var gen = S.liveScanGen;
     if (S.liveScanTimer) { clearTimeout(S.liveScanTimer); S.liveScanTimer = 0; }
-    var list = liveScanCandidates();
+    var st = null;
+    try {
+      if (S.prefs.liveCache && window.bridge && typeof window.bridge.liveCacheHits === 'function') {
+        var hraw = window.bridge.liveCacheHits();
+        st = (hraw && typeof hraw === 'object') ? hraw : JSON.parse(hraw);
+        if (st && st.enabled === false) st = null;
+      }
+    } catch (e) { st = null; }
+    if (st && st.ready === false) {
+      S.liveCachePolls = (S.liveCachePolls || 0) + 1;
+      if (S.liveCachePolls > 100) {
+        st = null;
+      } else {
+      S.liveCacheWaiting = true;
+      S.liveScanTimer = setTimeout(function () {
+        S.liveScanTimer = 0;
+        if (gen === S.liveScanGen) startLiveScan();
+      }, 30);
+      return;
+      }
+    }
+    S.liveCachePolls = 0;
+    S.liveCacheWaiting = false;
+    S.liveHints = {};
+    S.liveCacheToken = (st && st.token != null) ? st.token : 0;
+    if (st && st.hits && st.hits.length) {
+      var cleanHints = {};
+      for (var hi = 0; hi < st.hits.length; hi++) {
+        var hp = st.hits[hi];
+        if (!hp || hp.length < 2) continue;
+        var hpPhoto = S.byId ? S.byId[hp[0]] : null;
+        var hpVideo = S.byId ? S.byId[Number(hp[1])] : null;
+        if (!hpPhoto || hpPhoto.t !== 'i' || hpPhoto.liveVid == null
+            || String(hpPhoto.liveVid) !== String(hp[1]) || !hpVideo || hpVideo.t !== 'v'
+            || String(hpVideo.liveOf) !== String(hpPhoto.id)) continue;
+        cleanHints[String(hpPhoto.id)] = Number(hp[1]);
+      }
+      S.liveHints = cleanHints;
+    }
+    var allCands = liveScanCandidates();
+    var list = allCands.filter(function (a) { return S.liveHints[String(a.id)] == null; });
+    S.liveScanStart = Date.now();
+    S.liveScanSlow = false;
+    S.liveScanTotal = allCands.length;
+    var hintCount = S.liveScanTotal - list.length;
+    S.liveScanChecked = hintCount;
+    S.liveScanIds = {};
+    S.liveScanSeen = {};
+    for (var ci = 0; ci < allCands.length; ci++) S.liveScanIds[String(allCands[ci].id)] = 1;
+    S.liveScanActive = true;
+    S.liveScanStats = {
+      hits: hintCount,
+      reads: 0,
+      waitMs: 0
+    };
+    S.liveScanWaitStart = 0;
+    if (S.liveSlowTimer) clearTimeout(S.liveSlowTimer);
+    S.liveSlowTimer = setTimeout(function () {
+      S.liveSlowTimer = 0;
+      if (gen !== S.liveScanGen || S.liveScanDone) return;
+      S.liveScanSlow = true;
+      updateLiveNotes();
+    }, 1000);
     if (!list.length) { finishLiveScan(gen); return; }
     var idx = 0, batchSize = 2;
     function step() {
@@ -4732,6 +4876,7 @@ function cardThumbUrl(a) {
         if (Object.prototype.hasOwnProperty.call(S.liveCache, k)) continue;
         resolveLiveInfo(a, { retry: true });
       }
+      if (S.liveScanSlow) updateLiveNotes();
       if (idx < list.length) S.liveScanTimer = setTimeout(step, 0);
       else finishLiveScan(gen);
     }
@@ -5633,7 +5778,7 @@ function cardThumbUrl(a) {
         '<div class="hero-stats" role="button" tabindex="0" data-open-stats="home" aria-label="待整理 ' + fmtNum(pending.length) + ' 项，查看整理统计">' +
           '<div class="hero-top"><span class="hero-label">待整理</span>' +
             (S.perm === 'partial' ? '<small class="hero-note">仅统计已授权内容</small>' : '') +
-            (!S.liveScanSettled ? '<small class="hero-note">实况核对中</small>' : '') +
+            (liveScanNoteText('实况核对中') ? '<small class="hero-note" data-live-note="实况核对中">' + liveScanNoteText('实况核对中') + '</small>' : '') +
             '<div class="hero-number"><b class="hero-count">' + fmtNum(pending.length) + '</b><span class="hero-unit">项</span></div></div>' +
           '<div class="hero-bar"><i style="width:' + pct + '%"></i></div>' +
           '<div class="hero-foot"><span>已处理 ' + fmtNum(processed) + '</span><span>' + pct + '%</span></div>' +
@@ -7280,6 +7425,7 @@ function cardThumbUrl(a) {
       switchRow('滑动振动反馈', 'vibrate', '', !!S.prefs.vibrate) +
       switchRow('整理时保持屏幕常亮', 'keepAwake', '仅在前台整理卡片时', !!S.prefs.keepAwake) +
       switchRow('显示照片详细信息', 'showInfo', '关闭后隐藏随卡信息栏', !!S.prefs.showInfo) +
+      switchRow('实况增量识别', 'liveCache', '记住已确认的实况配对，加快下次核对；仅用于展示折叠', !!S.prefs.liveCache) +
       '<button class="set-row set-row-btn" type="button" data-open-text="gesture">' +
         '<span class="set-ico">' + icon('photos') + '</span>' +
         '<span class="set-main"><b>手势操作说明</b></span>' + icon('chevron', 'row-chevron') +
@@ -7319,7 +7465,7 @@ function cardThumbUrl(a) {
     $('settingsContent').innerHTML = html;
   }
   function togglePref(key) {
-    if (key !== 'vibrate' && key !== 'keepAwake' && key !== 'showInfo') return;
+    if (key !== 'vibrate' && key !== 'keepAwake' && key !== 'showInfo' && key !== 'liveCache') return;
     S.prefs[key] = !S.prefs[key];
     savePrefs();
     haptic(8);
@@ -7330,6 +7476,12 @@ function cardThumbUrl(a) {
     }
     if (key === 'keepAwake') applyKeepAwake();
     if (key === 'showInfo' && (S.screen === 'deck' || S.screen === 'memory')) renderDeck();
+    if (key === 'liveCache') {
+      syncLiveCachePref();
+      S.liveHints = {};
+      S.liveCacheToken = 0;
+      ensureLoaded({ force: true });
+    }
   }
   function onSettingsClick(e) {
     var t;
@@ -7427,7 +7579,7 @@ function cardThumbUrl(a) {
     var partial = S.perm === 'partial';
     var html = '';
     if (partial) html += '<div class="stats-partial">' + icon('photos') + '<span>仅统计已授权内容</span></div>';
-    if (!S.liveScanSettled) html += '<div class="stats-partial">' + icon('clock') + '<span>实况核对中，统计将在核对完成后校准</span></div>';
+    if (liveScanNoteText('实况核对中，统计将在核对完成后校准')) html += '<div class="stats-partial">' + icon('clock') + '<span data-live-note="实况核对中，统计将在核对完成后校准">' + liveScanNoteText('实况核对中，统计将在核对完成后校准') + '</span></div>';
     html += '<div class="sx-head">相册概览</div><div class="sx-card">';
     if (!st.total) {
       html += '<div class="stats-empty">还没有可统计的相册内容</div>';
@@ -7754,6 +7906,7 @@ function cardThumbUrl(a) {
     if (S.screen === 'home') renderHome();
     setTimeout(function () {
       var raw = null, failed = false;
+      syncLiveCachePref();
       try {
         raw = window.bridge.loadAssets();
         if (raw == null) failed = true;
@@ -7827,11 +7980,11 @@ function cardThumbUrl(a) {
       if (S.similar.status === 'scanning') { try { window.bridge.cancelSimilarScan(); } catch (e) {} }
       S.similar.status = 'idle';
       resetSimilarResults();
+      startLiveScan();
       recomputeDeck();
       saveState();
       renderAllAfterLoad();
       revalidateOverlays();
-      startLiveScan();
       if (changed) saveState();
       if (S.reloadQueued) { S.reloadQueued = false; ensureLoaded({ force: true }); }
     }, 30);
