@@ -3264,7 +3264,12 @@ function cardThumbUrl(a) {
       if (!dragging || e.pointerId !== pid) return;
       var now = performance.now();
       x = e.clientX - sx; y = e.clientY - sy;
-      if (Math.abs(x) > 6 || Math.abs(y) > 6) moved = true;
+      if (Math.abs(x) > 6 || Math.abs(y) > 6) {
+        if (!moved) {
+          moved = true;
+          try { el.setPointerCapture(pid); } catch (err) {}
+        }
+      }
       hist.push({ t: now, x: e.clientX, y: e.clientY });
       while (hist.length > 2 && now - hist[0].t > 90) hist.shift();
       apply();
@@ -3338,7 +3343,6 @@ function cardThumbUrl(a) {
       window.addEventListener('pointermove', onMove, { passive: true });
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onCancel);
-      try { el.setPointerCapture(pid); } catch (err) {}
     });
     el.addEventListener('lostpointercapture', function (e) {
       if (dragging && e.pointerId === pid) cancelActive();
@@ -4500,10 +4504,14 @@ function cardThumbUrl(a) {
       } catch (e) { answered = false; info = null; }
     }
     if (!answered || !livePairedInfoValid(a, info)) {
+      if (!S.liveRaw) S.liveRaw = {};
+      S.liveRaw[k] = (info && info.live === true) ? info : null;
       S.liveFailed[k] = true;
       return null;
     }
     S.liveCache[k] = info;
+    if (!S.liveRaw) S.liveRaw = {};
+    S.liveRaw[k] = info;
     delete S.liveFailed[k];
     return info;
   }
@@ -4516,6 +4524,12 @@ function cardThumbUrl(a) {
     return !!(v && v.t === 'v' && String(v.liveOf) === String(a.id));
   }
   function isLiveAsset(a) {
+    if (!a || a.id == null || a.t === 'v') return false;
+    if (resolveLiveInfo(a)) return true;
+    var k = String(a.id), raw = S.liveRaw && S.liveRaw[k];
+    return !!(raw && raw.live === true);
+  }
+  function livePlayable(a) {
     return !!resolveLiveInfo(a);
   }
   // 只有主图与附片双向索引、内嵌/配对结论都一致时，才把独立短视频视为实况附片。
@@ -5207,7 +5221,7 @@ function cardThumbUrl(a) {
   function playLiveOnce(fromUser) {
     var v = $('pvVideo');
     var a = S.previewAsset;
-    if (!v || !a || !isLiveAsset(a)) return;
+    if (!v || !a || !livePlayable(a)) return;
     var idStr = String(a.id);
     if (v.getAttribute('data-live-id') !== idStr) {
       try { v.pause(); } catch (e) {}
@@ -5235,7 +5249,7 @@ function cardThumbUrl(a) {
     $('pvMeta').textContent = summaryMeta(a);
     if ($('pvCount')) $('pvCount').textContent = n > 1 ? ((i + 1) + ' / ' + n) : '';
     var isV = a.t === 'v';
-    var live = !isV && isLiveAsset(a);
+    var live = !isV && livePlayable(a);
     S.liveErrFor = null;
     if ($('pvPlay')) $('pvPlay').classList.toggle('hidden', !isV);
     if ($('pvLive')) $('pvLive').classList.toggle('hidden', !live);
@@ -7506,7 +7520,7 @@ function cardThumbUrl(a) {
     var rows = [];
     rows.push(['文件名', a.n || '未命名']);
     rows.push(['类型', a.t === 'v' ? '视频' : (a.sc ? '截图' : '照片')]);
-    if (isLiveAsset(a)) rows.push(['实况', '动态照片']);
+    if (isLiveAsset(a)) rows.push(['实况', liveInfoUncertain(a) ? '动态照片（待确认）' : '动态照片']);
     var companion = (a.t === 'i') ? liveCompanionOf(a) : null;
     if (companion) rows.push(['实况附片', (companion.n || '视频') + ' · ' + fmtSize(companion.s)]);
     rows.push(['时间', a.d ? dateTimeLabel(a.d) : '日期未知']);
@@ -8506,7 +8520,7 @@ function cardThumbUrl(a) {
     }
     el = $('pvLive'); if (el) el.addEventListener('click', function () {
       var a = S.previewAsset;
-      if (!a || a.t === 'v' || !isLiveAsset(a) || !validAccessible(a) || S.busy) return;
+      if (!a || a.t === 'v' || !livePlayable(a) || !validAccessible(a) || S.busy) return;
       try { haptic(8); } catch (e) {}
       playLiveOnce(true);
     });
