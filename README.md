@@ -2,13 +2,16 @@
 
 一个在手机本地运行的相册整理工具：像翻牌堆一样上滑丢弃、下滑保留，把攒了几年的照片和视频慢慢理干净；再用深度清理、色彩墙、回忆盲盒和那年今日，把值得留下的旧时光重新翻出来。界面以宋体、亚麻白与雾蓝为主，支持浅色与深色。
 
-当前正式版：**v3.15**（versionCode 41）· 包名 `com.self.albumclean` · Android 11 及以上
+当前正式版：**v3.27**（versionCode 53）· 包名 `com.self.albumclean` · Android 11 及以上
 
 ![整理首页](docs/screens/01-home.png)
 
-## 最近更新（v3.15）
+## 最近更新（v3.27）
 
-「关于本应用」页将常用操作集中到版本号下方。点 GitHub 图标可打开项目主页，点云朵可检查更新。
+- 修复实况扫描期间首页、统计与回忆计数漂移；扫描完成前显示「实况核对中」。
+- 修复回忆盲盒、那年今日上下滑动被误取消的问题；那年今日卡片支持左右滑动切换上一张/下一张。
+- 修复扫描中盲盒抽到实况附片时的误报空页，以及待删箱重试后首页与统计计数不一致。
+- 已知 P2：快速翻页后立即点「上一张」或点图预览可能无响应——已在 Ori 真机验收通过。
 
 ## 界面一览
 
@@ -37,7 +40,7 @@
 ## 下载与安装
 
 - 最新版见 [Releases](https://github.com/woodennelly-pixel/album-cleaner/releases/latest)。
-- 直接下载 v3.15：[album-cleaner-v3.15.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.15/album-cleaner-v3.15.apk)
+- 直接下载 v3.27：[album-cleaner-v3.27.apk](https://github.com/woodennelly-pixel/album-cleaner/releases/download/v3.27/album-cleaner-v3.27.apk)
 - 从 v3.10 起支持应用内检查更新（v3.12 起启动有新版时弹窗展示更新内容）；更早的已发布版本（如 v3.5）需先手动安装一次 v3.10+，之后才能收到 App 内更新提示。
 - 用文件管理器打开 APK，允许「安装未知应用」后安装；覆盖安装同签名旧版会保留整理进度。
 - 首次打开点「允许访问相册」，系统弹窗选「允许全部」（Android 14+ 若出现「选择照片和视频」的部分授权，选全部允许；之后也可在首页横幅或设置里改回全部）。
