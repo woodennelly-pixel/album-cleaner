@@ -52,6 +52,7 @@
     liveCache: {},
     liveErrFor: null,
     deckTouching: false,
+    deckSwipeCancel: null,
     theme: 'system',
     update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' }
   };
@@ -590,6 +591,13 @@ function cardThumbUrl(a) {
     }
   }
 
+  function cancelDeckSwipe() {
+    var fn = S.deckSwipeCancel;
+    S.deckSwipeCancel = null;
+    S.deckTouching = false;
+    if (fn) { try { fn(); } catch (e) {} }
+  }
+
   function bindSwipe(el, a) {
     var x = 0, y = 0;
     var pid = null, dragging = false, moved = false, t0 = 0, sx = 0, sy = 0;
@@ -678,6 +686,27 @@ function cardThumbUrl(a) {
       if (hintTrash) hintTrash.style.opacity = '0';
       if (hintKeep) hintKeep.style.opacity = '0';
       setStackProgress(0);
+    }
+
+    function cancelActive() {
+      if (!dragging && pid == null) {
+        if (S.deckTouching) S.deckTouching = false;
+        return;
+      }
+      dragging = false;
+      pid = null;
+      S.deckTouching = false;
+      stopSprings();
+      x = 0; y = 0; axis = null; moved = false; hist = [];
+      if (prevEl) removePrev();
+      if (el.isConnected) {
+        el.style.transform = cardTransform(0, 0);
+        el.style.opacity = '1';
+        if (hintTrash) hintTrash.style.opacity = '0';
+        if (hintKeep) hintKeep.style.opacity = '0';
+        setStackProgress(0);
+      }
+      if (S.deckSwipeCancel === cancelActive) S.deckSwipeCancel = null;
     }
 
     function snapBackHorizontal(vx) {
@@ -773,6 +802,7 @@ function cardThumbUrl(a) {
       stopSprings();
       dragging = true; moved = false; pid = e.pointerId;
       S.deckTouching = true;
+      S.deckSwipeCancel = cancelActive;
       axis = null;
       sx = e.clientX - x; sy = e.clientY - y;
       t0 = performance.now();
@@ -826,6 +856,7 @@ function cardThumbUrl(a) {
       dragging = false;
       pid = null;
       S.deckTouching = false;
+      if (S.deckSwipeCancel === cancelActive) S.deckSwipeCancel = null;
       var dt = performance.now() - t0;
       var v = velocity();
       if (!moved && dt < 450) {
@@ -855,17 +886,11 @@ function cardThumbUrl(a) {
     el.addEventListener('pointerup', finish);
     el.addEventListener('pointercancel', function (e) {
       if (!dragging || e.pointerId !== pid) return;
-      dragging = false; pid = null;
-      S.deckTouching = false;
-      if (prevEl) removePrev();
-      springTo(0, 0, 0, 0, 1.0, 0.34);
+      cancelActive();
     });
     el.addEventListener('lostpointercapture', function (e) {
       if (!dragging || e.pointerId !== pid) return;
-      dragging = false; pid = null;
-      S.deckTouching = false;
-      if (prevEl) removePrev();
-      springTo(0, 0, 0, 0, 1.0, 0.34);
+      cancelActive();
     });
   }
 
@@ -2344,8 +2369,26 @@ function cardThumbUrl(a) {
   // ---------- trash page ----------
 
   function openTrash() {
+    if (S.screen === 'trash') retryFailedTrashLive();
     showScreen('trash');
     renderTrash();
+  }
+
+  function retryFailedTrashLive() {
+    if (S.liveScanTimer) return;
+    var t = trashInfo();
+    if (!t || !t.items || !t.items.length) return;
+    var seen = {};
+    for (var i = 0; i < t.items.length; i++) {
+      var owner = livePairOwnerOf(t.items[i]);
+      if (!owner) continue;
+      var k = String(owner.id);
+      if (seen[k]) continue;
+      seen[k] = true;
+      if (!S.liveFailed || !S.liveFailed[k]) continue;
+      if (S.liveCache && Object.prototype.hasOwnProperty.call(S.liveCache, k)) continue;
+      resolveLiveInfo(owner, { retry: true });
+    }
   }
 
   function renderTrash() {
@@ -3351,8 +3394,7 @@ function cardThumbUrl(a) {
 
   function onMemoryClick(e) {
     if (performance.now() < (S.memSuppressClick || 0)) { e.preventDefault(); return; }
-    S.memory.shownId = 0;
-    if (e.target.closest('[data-mem-random]')) { openMemory('random'); return; }
+    if (e.target.closest('[data-mem-random]')) { S.memory.shownId = 0; openMemory('random'); return; }
     if (e.target.closest('[data-mem-back]')) { goBack(); return; }
     var openBtn = e.target.closest('[data-mem-open]');
     if (openBtn) {
@@ -3362,6 +3404,7 @@ function cardThumbUrl(a) {
       return;
     }
     if (e.target.closest('[data-mem-again]')) {
+      S.memory.shownId = 0;
       if (S.memory.mode === 'today') {
         var list = S.memory.list || [];
         if (list.length) {
@@ -3391,7 +3434,7 @@ function cardThumbUrl(a) {
       var dir = parseInt(step.getAttribute('data-mem-step'), 10);
       var l = S.memory.list || [];
       var ni = (S.memory.idx || 0) + dir;
-      if (ni >= 0 && ni < l.length) { S.memory.idx = ni; renderMemory(); haptic(6); }
+      if (ni >= 0 && ni < l.length) { S.memory.shownId = 0; S.memory.idx = ni; renderMemory(); haptic(6); }
       return;
     }
     var cleanBtn = e.target.closest('[data-mem-clean]');
@@ -5736,7 +5779,7 @@ function cardThumbUrl(a) {
     haptic(6);
     if (t === 'home') { if (S.screen === 'home') renderHome(); else showScreen('home', { noPush: true }); }
     else if (t === 'albums') { if (S.screen === 'albums') renderAlbumsPage(); else showScreen('albums', { noPush: true }); }
-    else { if (S.screen === 'trash') renderTrash(); else showScreen('trash', { noPush: true }); }
+    else { if (S.screen === 'trash') { retryFailedTrashLive(); renderTrash(); } else showScreen('trash', { noPush: true }); }
   }
   // ---- month list ----
   function renderMonthList() {
@@ -7814,6 +7857,9 @@ function cardThumbUrl(a) {
     } catch (e) {}
   };
   window.onAppPause = function () {
+    cancelDeckSwipe();
+    if (S.memory && S.memory.drag) cancelMemoryDrag();
+    if (S.sliderDrag && typeof sliderCancelDrag === 'function') sliderCancelDrag();
     invalidatePurgeConfirm();
     invalidateTrashConfirm();
     try { if (window.bridge && window.bridge.setKeepAwake) window.bridge.setKeepAwake(false); } catch (e) {}
@@ -8288,12 +8334,14 @@ function cardThumbUrl(a) {
 
   function showScreen(name, opts) {
     opts = opts || {};
+    cancelDeckSwipe();
     if (S.memory && S.memory.drag) cancelMemoryDrag();
     var prev = S.screen;
     if (prev === name) {
       updateTabbar(); updateHeader(); syncBack(); applySystemBars(); applyKeepAwake();
       return;
     }
+    if (name === 'trash' && prev !== 'trash') retryFailedTrashLive();
     if (!opts.noPush) {
       if (name === 'home') S.navStack = [];
       else if (prev) S.navStack.push(prev);
@@ -8442,11 +8490,13 @@ function cardThumbUrl(a) {
     window.addEventListener('blur', function () {
       if (S.sliderDrag) sliderCancelDrag();
       if (S.memory && S.memory.drag) cancelMemoryDrag();
+      cancelDeckSwipe();
     });
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) return;
       if (S.sliderDrag) sliderCancelDrag();
       if (S.memory && S.memory.drag) cancelMemoryDrag();
+      cancelDeckSwipe();
     });
     el = $('actionTrash'); if (el) el.addEventListener('click', function () { deckAction('trash'); });
     el = $('actionArchive'); if (el) el.addEventListener('click', function () { deckAction('archive'); });
