@@ -32,7 +32,7 @@ const payload = {
 bridge.postcardPrepare(mediaUri, JSON.stringify(payload), 'cb-1'); // 后台线程渲染
 
 // 回调 postcardPrepared('cb-1', jsonString)
-// 成功: {"ok":true,"token":1,"uri":"content://com.self.albumclean.postcard/share/pc_...jpg","width":1080,"height":1440}
+// 成功: {"ok":true,"token":1,"uri":"content://com.self.albumclean.postcard/share/pc_...jpg","width":1080,"height":<自适应，如 1096/1661>}
 // 失败: {"ok":false,"code":"text_too_long","message":"..."}
 
 // 分享：一期只传成图（卡面成图），不再传手记/文案，不读 StoryStore
@@ -113,7 +113,9 @@ PostcardSpec.build(PostcardTemplate.fromId(tpl), caption, year, showYear, fullDa
 //         .fullDate(..).sourceLabel(..).city(..).showLocation(..).build()
 ```
 
-## 3. 模拟输入 → 模拟输出（已固定在测试里）
+> 注意：下方样例 A/B/C 为 v3.30 拾光时期历史记录（已过时）；v3.31 起的现行样例见 `postcard_sample*.json` 与本轮交接 `12_Agent交接/v3.32_分享样式二期/`。
+
+## 3. 模拟输入 → 模拟输出（已固定在测试里，v3.30 历史记录）
 
 ### 样例 A：默认（显示年份、地点关闭）— 成功
 
@@ -188,3 +190,7 @@ python3 postcard_render_test.py
 - 失败样例：`template:"shiguang"` → `bad_template`；`sourceLabel:"那年今日"` 配 `template:"blindbox"` → `bad_source`；`time:"25:00"`/`"9:5"`/`"1660"` → `bad_time`；`caption` 61 码点或 `city` 21 码点 → `text_too_long`。
 - 旧模板 id 与新字段对应：`shiguang` 已废弃（由接入方按入口映射为 `today` 或 `blindbox`）；`year` 可传数字或「N 年前」；新增 `time`。
 - 样张 JSON（测试桩真实坐标）：`postcard_sample.json`、`postcard_sample_today.json`、`postcard_sample_blindbox_meta.json`。
+
+## 多比例样张矩阵（v3.33 起）
+`POSTCARD_MATRIX_DIR=/tmp/yy-matrix python3 postcard_render_test.py` 会额外导出
+`matrix_<template>_<4x3|3x4|16x9|1x1>.json` 与 `matrix_blindbox_meta.json`、`matrix_today_meta_hideyear.json`（文案/地点/年份开关变体）。

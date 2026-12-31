@@ -8613,6 +8613,239 @@ function cardThumbUrl(a) {
     }
     return n;
   }
+  var POSTCARD_PREVIEW_TPL = {
+    blindbox: {
+      title: '回忆盲盒', iconLeft: 70, iconTop: 53, iconW: 85, iconH: 92,
+      titleLeft: 186, titleBaseline: 141, relBaseline: 140
+    },
+    today: {
+      title: '那年今日', iconLeft: 69, iconTop: 77, iconW: 89, iconH: 68,
+      titleLeft: 193, titleBaseline: 148, relBaseline: 142
+    }
+  };
+  function postcardIconSvg(tpl) {
+    if (tpl === 'today') {
+      return '<svg viewBox="0 0 89 68" aria-hidden="true"><path d="M0 66 L14 14 L72 13 L69 67 Z M72 15 L88 58 L70 59" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="31" cy="13" r="9" fill="none" stroke="currentColor" stroke-width="5"/><circle cx="63" cy="13" r="9" fill="none" stroke="currentColor" stroke-width="5"/><path d="M42 26.5 Q45.2 35.8 54 39 Q45.2 42.2 42 51.5 Q38.8 42.2 30 39 Q38.8 35.8 42 26.5 Z" fill="currentColor"/></svg>';
+    }
+    return '<svg viewBox="0 0 85 92" aria-hidden="true"><path d="M6 58 L36 46 L67 58 L39 70 Z" fill="currentColor" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 58 L7 83 L39 92 L67 81 L67 58 M39 70 L39 92" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M0 48 L3 36 L35 19 L40 37 Z" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M42 44 Q48 31 61 25" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><path d="M72.5 -1 Q75.7 8.3 84.5 11.5 Q75.7 14.7 72.5 24 Q69.3 14.7 60.5 11.5 Q69.3 8.3 72.5 -1 Z" fill="currentColor"/></svg>';
+  }
+  function postcardBrandSvg() {
+    return '<svg viewBox="0 0 52 37" aria-hidden="true"><rect x="0.5" y="0.5" width="25.5" height="24.5" rx="5" fill="none" stroke="currentColor" stroke-width="5"/><rect x="13" y="9" width="39" height="28" rx="5" style="fill:var(--postcard-paper,#F7F2E8)" stroke="currentColor" stroke-width="5"/></svg>';
+  }
+  function postcardCleanText(v) {
+    return String(v == null ? '' : v).replace(/\u0000/g, ' ').trim();
+  }
+  function postcardFooterDate(date, showYear) {
+    date = String(date || '');
+    if (!showYear && date.length > 5 && date.charAt(4) === '.' && /^\d{4}$/.test(date.slice(0, 4))) return date.slice(5);
+    return date;
+  }
+  var postcardMeasureCtx = null;
+  function postcardMeasureWidth(text) {
+    if (!postcardMeasureCtx) {
+      var c = document.createElement('canvas');
+      var ctx = c.getContext && c.getContext('2d');
+      if (ctx) {
+        var cv = $('postcardCanvas');
+        var fam = cv && window.getComputedStyle ? window.getComputedStyle(cv).fontFamily : '';
+        ctx.font = '34px ' + (fam || 'serif');
+        postcardMeasureCtx = ctx;
+      }
+    }
+    if (!postcardMeasureCtx) return String(text == null ? '' : text).length * 34;
+    return postcardMeasureCtx.measureText(String(text == null ? '' : text)).width;
+  }
+  function postcardCodePointArray(v) {
+    v = String(v == null ? '' : v);
+    var out = [];
+    for (var i = 0; i < v.length; i++) {
+      var c = v.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < v.length) {
+        var d = v.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) { out.push(v.charAt(i) + v.charAt(i + 1)); i++; continue; }
+      }
+      out.push(v.charAt(i));
+    }
+    return out;
+  }
+  function postcardWrapText(text, maxWidth) {
+    var cps = postcardCodePointArray(text);
+    var lines = [];
+    var i = 0;
+    while (i < cps.length) {
+      var line = '';
+      while (i < cps.length) {
+        var candidate = line + cps[i];
+        if (line && postcardMeasureWidth(candidate) > maxWidth) break;
+        line = candidate;
+        i++;
+      }
+      lines.push(line);
+    }
+    return lines;
+  }
+  function postcardPreviewTemplate(tpl) {
+    return POSTCARD_PREVIEW_TPL[tpl] || POSTCARD_PREVIEW_TPL.blindbox;
+  }
+  function postcardPreviewLines(st, showLoc, caption) {
+    var lines = [];
+    if (showLoc && st.baseCity) lines = lines.concat(postcardWrapText(st.baseCity, 778));
+    if (caption) lines = lines.concat(postcardWrapText(caption, 778));
+    return lines;
+  }
+  function postcardPhotoSize(a) {
+    var img = $('postcardPreviewPhoto');
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      return { w: img.naturalWidth, h: img.naturalHeight };
+    }
+    if (a && Number(a.w) > 0 && Number(a.h) > 0) return { w: Number(a.w), h: Number(a.h) };
+    return { w: 3, h: 4 };
+  }
+  function postcardPreviewMaxH() {
+    return Math.max(180, Math.floor((window.innerHeight || 700) * 0.38));
+  }
+  function postcardFitPreview(height) {
+    var wrap = $('postcardPreviewWrap');
+    var cv = $('postcardCanvas');
+    if (!wrap || !cv) return;
+    var h = Number(height || cv.getAttribute('data-canvas-height') || 0);
+    if (!(h > 0)) h = 1440;
+    var width = wrap.clientWidth || Math.max(240, (window.innerWidth || 360) - 36);
+    var scale = Math.min(width / 1080, postcardPreviewMaxH() / h);
+    if (!(scale > 0)) scale = width / 1080;
+    wrap.style.height = Math.ceil(h * scale) + 'px';
+    wrap.style.aspectRatio = 'auto';
+    cv.style.transform = 'translateX(-50%) scale(' + scale + ')';
+  }
+  function postcardFitGenerated(w, h) {
+    var wrap = $('postcardPreviewWrap');
+    if (!wrap) return;
+    w = Number(w) > 0 ? Number(w) : 1080;
+    h = Number(h) > 0 ? Number(h) : 1440;
+    var width = wrap.clientWidth || Math.max(240, (window.innerWidth || 360) - 36);
+    var scale = Math.min(width / w, postcardPreviewMaxH() / h);
+    if (!(scale > 0)) scale = width / w;
+    wrap.style.height = Math.ceil(h * scale) + 'px';
+    wrap.style.aspectRatio = 'auto';
+  }
+  function postcardLayoutPreview() {
+    var st = S.postcard;
+    if (!st || !st.open) return null;
+    var a = S.byId ? S.byId[st.assetId] : null;
+    if (!a) return null;
+    var cv = $('postcardCanvas');
+    if (!cv) return null;
+    var showYear = postcardSwitchOn('postcardShowYear');
+    var showLoc = postcardSwitchOn('postcardShowLoc');
+    var input = $('postcardCaption');
+    var caption = postcardCleanText(input ? input.value : '');
+    var info = postcardPreviewTemplate(st.template);
+    var size = postcardPhotoSize(a);
+    var photoH = Math.max(544.5, Math.min(1290.6667, 968 * size.h / Math.max(1, size.w)));
+    var photoBottom = 196 + photoH;
+    var footerBaseline = photoBottom + 100;
+    var lines = postcardPreviewLines(st, showLoc, caption);
+    var metaFirst = lines.length ? footerBaseline + 58 : 0;
+    var brandBaseline = lines.length ? metaFirst + (lines.length - 1) * 46 : footerBaseline;
+    var height = Math.ceil(brandBaseline + 74);
+    cv.style.height = height + 'px';
+    cv.setAttribute('data-canvas-height', String(height));
+    cv.setAttribute('data-template', st.template);
+    var icon = $('postcardPreviewIcon');
+    if (icon) {
+      icon.style.left = info.iconLeft + 'px';
+      icon.style.top = info.iconTop + 'px';
+      icon.style.width = info.iconW + 'px';
+      icon.style.height = info.iconH + 'px';
+      var svg = postcardIconSvg(st.template);
+      if (icon.getAttribute('data-svg') !== svg) { icon.innerHTML = svg; icon.setAttribute('data-svg', svg); }
+    }
+    var title = $('postcardPreviewTitle');
+    if (title) {
+      title.textContent = info.title;
+      title.style.left = info.titleLeft + 'px';
+      title.style.top = (info.titleBaseline - 74 * 0.88) + 'px';
+    }
+    var rel = $('postcardPreviewRel');
+    if (rel) {
+      rel.textContent = showYear ? String(st.baseYear || '') : '';
+      rel.style.display = rel.textContent ? '' : 'none';
+      rel.style.right = '62px';
+      rel.style.top = (info.relBaseline - 44 * 0.88) + 'px';
+    }
+    var frame = cv.querySelector('.postcard-canvas-photo');
+    if (frame) {
+      frame.style.top = '196px';
+      frame.style.height = photoH + 'px';
+    }
+    var date = $('postcardPreviewDate');
+    if (date) date.textContent = postcardFooterDate(st.baseDate, showYear);
+    var time = $('postcardPreviewTime');
+    if (time) time.textContent = String(st.baseTime || '');
+    var footer = cv.querySelector('.postcard-canvas-footer');
+    if (footer) footer.style.top = (footerBaseline - 72 * 0.88) + 'px';
+    var meta = $('postcardPreviewMetaLines');
+    if (meta) {
+      var sig = lines.join('\u0001');
+      if (meta.getAttribute('data-lines') !== sig) {
+        meta.textContent = '';
+        for (var k = 0; k < lines.length; k++) {
+          var div = document.createElement('div');
+          div.textContent = lines[k];
+          meta.appendChild(div);
+        }
+        meta.setAttribute('data-lines', sig);
+      }
+      meta.style.display = lines.length ? '' : 'none';
+      if (lines.length) meta.style.top = (metaFirst - 35.92) + 'px';
+    }
+    var brand = $('postcardPreviewBrand');
+    if (brand) brand.style.top = (brandBaseline - 46 * 0.88) + 'px';
+    var brandIcon = $('postcardPreviewBrandIcon');
+    if (brandIcon) {
+      var bsvg = postcardBrandSvg();
+      if (brandIcon.getAttribute('data-svg') !== bsvg) { brandIcon.innerHTML = bsvg; brandIcon.setAttribute('data-svg', bsvg); }
+    }
+    st.previewHeight = height;
+    postcardUpdatePreviewMeta();
+    postcardFitPreview(height);
+    return { height: height, photoHeight: photoH, lines: lines.length };
+  }
+  function postcardShowLivePreview(a) {
+    var cv = $('postcardCanvas');
+    var img = $('postcardImg');
+    var ph = $('postcardPlaceholder');
+    var photo = $('postcardPreviewPhoto');
+    if (cv) cv.classList.remove('hidden');
+    if (img) { img.classList.add('hidden'); img.removeAttribute('src'); }
+    if (ph) ph.classList.add('hidden');
+    if (photo) {
+      photo.src = previewThumbUrl(a);
+    }
+    postcardLayoutPreview();
+  }
+  function postcardPreviewFailed() {
+    var st = S.postcard;
+    if (!st || !st.open || st.phase !== 'form') return;
+    var cv = $('postcardCanvas');
+    if (cv) cv.classList.add('hidden');
+    var ph = $('postcardPlaceholder');
+    if (ph) {
+      ph.textContent = (st.sourceLabel || '回忆盲盒') + ' · 无法预览照片';
+      ph.classList.remove('hidden');
+    }
+  }
+  function postcardRefit() {
+    var st = S.postcard;
+    if (!st || !st.open) return;
+    if (st.phase === 'form') {
+      var cv = $('postcardCanvas');
+      if (cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
+      else postcardFitGenerated(st.generatedW || 1080, st.generatedH || 1440);
+    } else if (st.phase === 'preview' || st.phase === 'shared') {
+      postcardFitGenerated(st.generatedW || 1080, st.generatedH || 1440);
+    }
+  }
   function postcardSetMsg(text, kind) {
     var el = $('postcardMsg');
     if (!el) return;
@@ -8636,6 +8869,8 @@ function cardThumbUrl(a) {
     if (!el || el.disabled) return;
     postcardSetSwitch(id, !postcardSwitchOn(id));
     haptic(5);
+    var cv = $('postcardCanvas');
+    if (cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
   }
   function postcardSetInputsDisabled(dis) {
     var input = $('postcardCaption');
@@ -8661,17 +8896,25 @@ function cardThumbUrl(a) {
     }
     var btn = $('postcardGenerateBtn');
     if (btn && st.open && st.phase === 'form') btn.disabled = !!st.busy || n > 60 || !postcardBridgeReady();
+    var cv = $('postcardCanvas');
+    if (st.open && st.phase === 'form' && cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
     return n;
   }
   function postcardUpdatePreviewMeta() {
     var st = S.postcard;
     var el = $('postcardPreviewMeta');
     if (!st || !el) return;
-    el.textContent = '成图 1080×1440 · ' + (st.sourceLabel || '回忆明信片') + (st.baseCity ? ' · 地点默认关闭' : '');
+    var h = Number(st.previewHeight) > 0 ? Number(st.previewHeight) : 1440;
+    var locNote = st.baseCity ? (postcardSwitchOn('postcardShowLoc') ? ' · 含地点' : ' · 地点默认关闭') : '';
+    el.textContent = '成图 1080×' + h + ' · ' + (st.sourceLabel || '回忆明信片') + locNote;
   }
   function postcardResetUi() {
     var img = $('postcardImg');
     if (img) { img.classList.add('hidden'); img.removeAttribute('src'); }
+    var cv = $('postcardCanvas');
+    if (cv) { cv.classList.add('hidden'); cv.removeAttribute('data-canvas-height'); }
+    var pv = $('postcardPreviewPhoto');
+    if (pv) pv.removeAttribute('src');
     var ph = $('postcardPlaceholder');
     if (ph) ph.classList.remove('hidden');
     var form = $('postcardForm');
@@ -8708,6 +8951,7 @@ function cardThumbUrl(a) {
     st.baseDate = parts.date;
     st.baseTime = parts.time;
     st.baseCity = postcardCityOf(a);
+    st.previewHeight = 0; st.generatedW = 0; st.generatedH = 0;
     st.seq = Number(st.seq || 0); st.reqId = ''; st.shareReqId = '';
     st.busy = false; st.sharing = false; st.shared = false; st.phase = 'form'; st.token = 0;
     postcardResetUi();
@@ -8719,11 +8963,17 @@ function cardThumbUrl(a) {
     postcardSetSwitch('postcardShowYear', !!st.baseYear);
     postcardSetSwitch('postcardShowLoc', false);
     postcardSetInputsDisabled(false);
+    postcardShowLivePreview(a);
     postcardUpdatePreviewMeta();
     postcardUpdateCount();
     if (!postcardBridgeReady()) postcardSetMsg('当前版本暂不支持生成明信片，请更新后再试', 'err');
     if (sheetCtl.postcard) sheetCtl.postcard.open();
     else { sheet.classList.remove('hidden'); syncBack(); }
+    postcardLayoutPreview();
+    postcardFitPreview();
+    if (window.requestAnimationFrame) window.requestAnimationFrame(function () {
+      if (S.postcard && S.postcard.open) { postcardLayoutPreview(); postcardFitPreview(); }
+    });
   }
   function postcardCancelActive() {
     var st = S.postcard;
@@ -8865,6 +9115,11 @@ function cardThumbUrl(a) {
       st.phase = 'preview';
       var img = $('postcardImg');
       if (img) { img.src = res.url; img.classList.remove('hidden'); }
+      var pcv = $('postcardCanvas');
+      if (pcv) pcv.classList.add('hidden');
+      st.generatedW = Number(res.width) > 0 ? Number(res.width) : 1080;
+      st.generatedH = Number(res.height) > 0 ? Number(res.height) : 1440;
+      postcardFitGenerated(st.generatedW, st.generatedH);
       var ph = $('postcardPlaceholder');
       if (ph) ph.classList.add('hidden');
       var form = $('postcardForm');
@@ -9626,6 +9881,18 @@ function cardThumbUrl(a) {
     el = $('postcardCaption'); if (el) el.addEventListener('input', postcardUpdateCount);
     el = $('postcardShowYear'); if (el) el.addEventListener('click', function () { postcardToggleSwitch('postcardShowYear'); });
     el = $('postcardShowLoc'); if (el) el.addEventListener('click', function () { postcardToggleSwitch('postcardShowLoc'); });
+    el = $('postcardPreviewPhoto');
+    if (el) {
+      el.addEventListener('load', function () {
+        if (S.postcard && S.postcard.open && S.postcard.phase === 'form') {
+          var cv = $('postcardCanvas');
+          if (cv && !cv.classList.contains('hidden')) postcardLayoutPreview();
+        }
+      });
+      el.addEventListener('error', postcardPreviewFailed);
+    }
+    window.addEventListener('resize', postcardRefit);
+    window.addEventListener('orientationchange', function () { setTimeout(postcardRefit, 80); });
     el = $('storySaveBtn'); if (el) el.addEventListener('click', saveStory);
     el = $('storyDeleteBtn'); if (el) el.addEventListener('click', askDeleteStory);
     el = $('storyInput'); if (el) el.addEventListener('input', updateStoryDirty);

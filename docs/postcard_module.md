@@ -215,7 +215,7 @@ public void postcardShare(Ticket t, long pageGeneration, String mediaIdentity) {
 完整视觉规范与集成清单见工作区 `04_产品与设计/v3.31_分享样式方案.md` 与 `12_Agent交接/v3.31_分享改版/`。
 
 ### 8.1 模板与标题
-- `PostcardTemplate`：`BLINDBOX`（回忆盲盒，纸 `#F8E8D9`，墨 `#172E54`）、`TODAY`（那年今日，纸 `#E5EAE4`，墨 `#253E42`）；`VERSION = 2`。旧 `SHIGUANG` 已删除；`fromId` 严格匹配，其它 id → `bad_template`。
+- `PostcardTemplate`：`BLINDBOX`（回忆盲盒，纸 `#F8E8D9`，墨 `#172E54`）、`TODAY`（那年今日，纸 `#E5EAE4`，墨 `#253E42`）；`VERSION = 4`（v3.33 版式常数校对后递增，v3.32 为 3，v3.31 为 2）。旧 `SHIGUANG` 已删除；`fromId` 严格匹配，其它 id → `bad_template`。
 - 新增 `PostcardIcons.java`：页首图标（盲盒/台历）与右下「遇影」叠片标记，纯矢量 Path，无位图/字体外资源。
 - 标题强制 = 模板中文名，不接受自定义。
 
@@ -228,17 +228,43 @@ public void postcardShare(Ticket t, long pageGeneration, String mediaIdentity) {
 - `footerDate()`：showYear=true 用 `fullDate`；false 时若形如 `YYYY.` 开头则去掉前 5 字符（`2025.11.14` → `11.14`），否则原样。
 - 旧 `metaLine()` 已删除（v3.30 的「手记/元信息单行」不再使用）。
 
-### 8.3 布局（`PostcardLayout`）
-- 固定：1080×1440；照片区默认 (56,198)–(1024,1268)；标题 74px（x/baseline 随模板）；相对标签 44px 右对齐 x=1018；日期 72px x=56；时间 46px 紧跟日期 48px；品牌「遇影」46px 右端 1024 + 52×37 叠片。
-- 附加行常量：`META_SIZE=34`、`META_LINE_HEIGHT=46`、`META_BOTTOM_BASELINE=1400`、`DATE_TO_META_GAP=58`、`PHOTO_FOOTER_GAP=74`、`META_MAX_WIDTH=778`、`META_MAX_LINES=4`。
-- `compute(template, w, h)` / `compute(template, w, h, metaLineCount)`：n=0 时与旧样张一致（日期/品牌 1366、照片底 1268）；n≥1 时 `metaFirst=1400−(n−1)*46`、`footerBaseline=metaFirst−58`、`brandBaseline=1400`、`photoBottom=min(1268, footerBaseline−74)`：
-  n=1 → 1400/1342/1268；n=2 → 1354/1296/1222；n=3 → 1308/1250/1176；n=4 → 1262/1204/1130。
-- 照片 contain 居中：`scale=min(968/photoW, photoBoxH/photoH)`，不裁剪不拉伸。`Metrics` 字段已改为新版（旧字段名删除）。
+### 8.3 布局（`PostcardLayout`，v3.32 改版，以下为现行）
+- **自适应画布（方案 A，Ori #734 确认）**：宽固定 1080，高度由照片比例与附加行数决定，不再固定 3:4/1440。
+- 页首：标题 74px（x/baseline 随模板）；相对标签 44px 右对齐 x=1018；图标同模板。
+- 照片区：宽固定 968（x=56..1024），顶 PHOTO_TOP=196（按例图换算 193–199 取居中）；高 = 968 × 照片高/宽，夹在 16:9（544.5）与 3:4（1290.6667）之间。
+  比例在 3:4~16:9 内整图不裁剪；超宽/超长图按中心裁剪覆盖（cover），`Metrics.photoSource` 给出源位图裁剪矩形，渲染用 `Canvas.drawBitmap(photo, src, dst, paint)`，整图时 src=null。
+- 页脚：`PHOTO_FOOTER_GAP=100`（照片底 → 日期基线；按例图换算 93–107 取居中）；日期 72px x=56；时间 46px 紧跟日期 48px；品牌「遇影」46px 右端 1024 + 52×37 叠片，与日期同基线。
+- 附加行：`META_SIZE=34`、`META_LINE_HEIGHT=46`、`DATE_TO_META_GAP=58`、`META_MAX_WIDTH=778`、`META_MAX_LINES=4`；第一行基线 = 日期基线 + 58，逐行 +46；品牌与最后一行附加行同基线。
+- 画布高度：`ceil(最后一个文字基线 + BOTTOM_PADDING(74))`。`Metrics` 新增 `canvasWidth/canvasHeight/photoSource`，并删除 `HEIGHT/PHOTO_BOTTOM/FOOTER_BASELINE/META_BOTTOM_BASELINE`。
+- 典型值（附加行 0）：4:3 照片 → 高 1096；3:4 照片 → 1661；16:9/9:16 → 915；1:1 → 1338。附加行 n 行时画布再 +(n×46)（首行 58 间距 - 日期行位置不变：实际为 n=1→1719、n=2→1765、n=4→1857，均以 3:4 照片为例）。
 
-### 8.4 渲染（`PostcardRenderer`）
-- 附加行顺序：地点（showLocation=true 且 city 非空）→ 一句话（caption 非空）。`PostcardText.wrap(text, 778, measure)` 按码点折行、不截断不丢字；`substring` 按码点切片。
-- 绘制顺序：标题 → 相对标签 → 日期 → 时间 → 附加行（34px，x=56，逐行 +46）→ 品牌。其余绘制、错误码与 v3.30 一致。
-- 分享/文件/Provider/Preview/Guard 未改。
+### 8.4 渲染（`PostcardRenderer`，v3.32 改版）
+- 附加行顺序：地点（showLocation=true 且 city 非空）→ 一句话（caption 非空）。`PostcardText.wrap(text, 778, measure)` 按码点折行、不截断不丢字。
+- 绘制顺序：标题 → 相对标签 → 日期 → 时间 → 附加行（34px，x=56，逐行 +46）→ 品牌。
+- **字体层级（参考 Ori 例图 #734）**：标题与品牌「遇影」用衬线 + `setFakeBoldText(true)`（各 ROM 中文衬线一致加粗）；日期/时间/相对标签/附加行用衬线常规；日期、时间、相对标签设 `setFontFeatureSettings("lnum")` 等高数字。调色板沿用模板常量（与例图采样一致），未改。
+- 分享/文件/Provider/Preview/Guard 未改；`PostcardPhotos` 解码最长边仍为 1080。
+
+### 8.6 v3.32 分享样式二期（秋香，2026-12-31）
+- 依据：Ori room/745lj #734「方案 A 可以 + 按例图改字体层级和颜色」。分支 `task/v332-postcard-style`（基于模块 main 04206f9）。
+- 改动文件：`PostcardLayout.java`（自适应画布 + photoSource）、`PostcardRenderer.java`（动态高度 + cover 绘制 + 字体层级）、`PostcardTemplate.java`（VERSION 3）、`postcard_render_test.py`（桩扩展 source/paint 记录 + 断言重写 + 样张 JSON 增加 paths/color/cmds）。
+- 测试：`checks=484 failures=0`，真实 android.jar（API 34）编译通过；三份样张 JSON 与示意预览见工作区 `04_产品与设计/v3.32_分享样式二期/`（预览为离线 PIL 示意，真机以 PostcardRenderer 为准）。
+- 集成注意（绛紫）：
+  1. 渲染回调返回的 `height` 现在是动态值（1080×自适应，1470 内），预览层不要写死 3:4 容器，用返回的 width/height 或图片 intrinsic 比例；
+  2. 若预览用缩略图/容器固定高度，请改为 `height:auto` / `aspect-ratio` 自动；
+  3. 分享 MIME/Provider/Files 无需改；模板版本号变为 3（job guard 用同一常量，无感）。
 
 ### 8.5 测试
 `postcard_render_test.py` 本次：`checks=456 failures=0` + 真实 SDK 编译通过 + 四项静态核对通过；样张 JSON：`postcard_sample.json`（盲盒默认）、`postcard_sample_today.json`（那年今日默认）、`postcard_sample_blindbox_meta.json`（盲盒+地点+文案+隐藏年份）。
+
+
+### 8.7 v3.33 分享版式字体校对（秋香，2026-12-31）
+依据：Ori 补充「照片和画布的边距也按例图来」；天青实测两张例图（1086×1448，含缩放至 1080 宽换算）：
+- 回忆盲盒：纸底 #F8E8D9，墨芯 #132647~#173162（选定模板墨 #172E54）；照片 x55–1030、y194–1266（左/右 55、顶 193、底到画布底 181）；页头图标+标题墨迹 y53–146；页脚日期 y1324–1373（行高 50）、时间 y1342–1373、遇影 y1335–1373；日期/时间/遇影与例图对齐。
+- 那年今日：纸底 #E5EAE4，墨芯 #2C322E~#343A36（选定模板墨 #253E42）；照片 x57–1028、y200–1278（左/右 57、顶 199、底到画布底 169）；页头标题 y78–146；页脚日期 y1328–1372、时间 y1343–1368、遇影 y1329–1371。
+- 换算取值：画布宽 1080；左右边距 56（例图 55–57）；照片宽 968；照片顶 PHOTO_TOP=196（例图 193–199）；页脚照片底→日期基线 PHOTO_FOOTER_GAP=100（例图 93–107）；底留白 74（例图 74–76）；左右边距/页眉高/页脚高固定不随照片缩放，仅照片高=968×h/w 随比例变化（夹 16:9~3:4，超出中心裁剪）。
+
+字体与配色（覆盖 v3.32 草稿，例图为唯一准绳）：全中文衬线宋体同一字族——渲染用 Android `Typeface.SERIF`（`android:style/TextAppearance` 的 system serif 回退 Noto Serif CJK）；标题与「遇影」`setFakeBoldText(true)` 模拟加粗，日期/时间/相对年/附加行常规；日期/时间/相对年 `setFontFeatureSettings("lnum")` 等宽数字；模板调色板不变（盲盒纸 #F8E8D9 墨 #172E54；今日纸 #E5EAE4 墨 #253E42）。字号：标题 74、日期 72、时间 46、相对年 44、遇影 46、附加行 34。
+
+内置开源字体子集评估（任务要求）：Noto Serif CJK SC / Source Han Serif（SIL OFL 1.1 许可）完整 TTC 在本机为 Regular 26.3 MB + Bold 27.3 MB ≈ 53.6 MB，直接内置会让 APK 增约 50 MB+；子集化不可行——附加行文案与地点是用户每次输入的中文（最多 60+20 字），子集无法覆盖未预见汉字，会出现缺字回退破坏统一字族。结论：不内置字体，继续用系统 serif；风险是不同厂商 ROM 的中文 serif 回退字形/粗细存在差异（真机待验，若 Ori 真机观感不一致再评估单独的内置书法宋体方案与包体权衡）。
+
+改动清单（v3.33 相对 v3.32 666f5cd）：`PostcardLayout.java` PHOTO_TOP 198→196、PHOTO_FOOTER_GAP 98→100；`PostcardTemplate.java` VERSION 3→4；`postcard_render_test.py` 期望值同步（196 / 1486.6666 / 100 / 922 / VERSION=4）并新增矩阵样张导出（env `POSTCARD_MATRIX_DIR` → 4:3/3:4/16:9/1:1 × 两模板 + 文案/地点/年份开关变体），`checks=484 failures=0`；`docs/postcard_module.md` 本段与 §8.3/8.4 同步。矩阵样张与测量表见工作区 `04_产品与设计/v3.33_分享版式字体改版/` 与 `12_Agent交接/v3.33_分享版式字体改版/`。

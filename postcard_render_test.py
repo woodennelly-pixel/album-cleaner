@@ -66,9 +66,12 @@ public class Canvas {
   public final List<Integer> rectColors = new ArrayList<>();
   public final List<Float> rectStrokes = new ArrayList<>();
   public final List<float[]> bitmaps = new ArrayList<>();
+  public final List<float[]> bitmapSrc = new ArrayList<>();
   public final List<String> texts = new ArrayList<>();
   public final List<float[]> textPos = new ArrayList<>();
   public final List<Integer> textColors = new ArrayList<>();
+  public final List<Boolean> textFakeBold = new ArrayList<>();
+  public final List<String> textFontFeature = new ArrayList<>();
   public final List<float[]> pathBounds = new ArrayList<>();
   public final List<String> pathStyles = new ArrayList<>();
   public final List<Integer> pathColors = new ArrayList<>();
@@ -77,6 +80,7 @@ public class Canvas {
   public final List<String> pathJoins = new ArrayList<>();
   public final List<String> pathEffects = new ArrayList<>();
   public final List<Integer> pathSegments = new ArrayList<>();
+  public final List<String> pathCmds = new ArrayList<>();
   public Canvas(Bitmap b) { last = this; }
   public void drawColor(int color) { ops.add("color"); colors.add(color); }
   public void drawRect(RectF r, Paint p) {
@@ -88,12 +92,17 @@ public class Canvas {
   public void drawBitmap(Bitmap b, Rect src, RectF dst, Paint p) {
     ops.add("bitmap");
     bitmaps.add(new float[]{dst.left, dst.top, dst.right, dst.bottom, b.getWidth(), b.getHeight()});
+    if (src == null) bitmapSrc.add(new float[]{0f, 0f, b.getWidth(), b.getHeight()});
+    else bitmapSrc.add(new float[]{src.left, src.top, src.right, src.bottom});
   }
   public void drawText(String text, float x, float y, Paint p) {
     ops.add("text");
     texts.add(text);
     textPos.add(new float[]{x, y, p.textSize});
     textColors.add(p.color);
+    textFakeBold.add(p.fakeBold);
+    textFontFeature.add(p.fontFeature);
+    if (p.fakeBold) ops.add("bold");
   }
   public void drawPath(Path path, Paint p) {
     ops.add("path");
@@ -105,6 +114,7 @@ public class Canvas {
     pathJoins.add(p.join.name());
     pathEffects.add(p.pathEffect == null ? "none" : p.pathEffect.name());
     pathSegments.add(path.points.size() + path.rects.size() + path.circles.size());
+    pathCmds.add(String.join(";", path.cmds));
   }
 }
 ''',
@@ -119,12 +129,13 @@ public class Path {
   public final List<float[]> rects = new ArrayList<>();
   public final List<float[]> circles = new ArrayList<>();
   public boolean closed = false;
-  public void moveTo(float x, float y) { points.add(new float[]{x, y}); }
-  public void lineTo(float x, float y) { points.add(new float[]{x, y}); }
-  public void quadTo(float x1, float y1, float x2, float y2) { quads.add(new float[]{x1, y1, x2, y2}); points.add(new float[]{x2, y2}); }
-  public void close() { closed = true; }
-  public void addCircle(float cx, float cy, float r, Direction d) { circles.add(new float[]{cx, cy, r}); }
-  public void addRoundRect(RectF r, float rx, float ry, Direction d) { rects.add(new float[]{r.left, r.top, r.right, r.bottom, rx, ry}); }
+  public final List<String> cmds = new ArrayList<>();
+  public void moveTo(float x, float y) { points.add(new float[]{x, y}); cmds.add("M " + x + " " + y); }
+  public void lineTo(float x, float y) { points.add(new float[]{x, y}); cmds.add("L " + x + " " + y); }
+  public void quadTo(float x1, float y1, float x2, float y2) { quads.add(new float[]{x1, y1, x2, y2}); points.add(new float[]{x2, y2}); cmds.add("Q " + x1 + " " + y1 + " " + x2 + " " + y2); }
+  public void close() { closed = true; cmds.add("Z"); }
+  public void addCircle(float cx, float cy, float r, Direction d) { circles.add(new float[]{cx, cy, r}); cmds.add("C " + cx + " " + cy + " " + r); }
+  public void addRoundRect(RectF r, float rx, float ry, Direction d) { rects.add(new float[]{r.left, r.top, r.right, r.bottom, rx, ry}); cmds.add("R " + r.left + " " + r.top + " " + r.right + " " + r.bottom + " " + rx + " " + ry); }
   public float[] bounds() {
     float minx = Float.MAX_VALUE, miny = Float.MAX_VALUE, maxx = -Float.MAX_VALUE, maxy = -Float.MAX_VALUE;
     boolean any = false;
@@ -181,6 +192,8 @@ public class Paint {
   public Cap cap = Cap.BUTT;
   public Join join = Join.MITER;
   public PathEffect pathEffect = null;
+  public boolean fakeBold = false;
+  public String fontFeature = null;
   public Paint() {}
   public Paint(int flags) { this.flags = flags; }
   public void setColor(int c) { color = c; }
@@ -193,6 +206,8 @@ public class Paint {
   public void setStrokeCap(Cap c) { cap = c; }
   public void setStrokeJoin(Join j) { join = j; }
   public void setPathEffect(PathEffect e) { pathEffect = e; }
+  public void setFakeBoldText(boolean b) { fakeBold = b; }
+  public void setFontFeatureSettings(String s) { fontFeature = s; }
   public float measureText(String s) {
     if (s == null) return 0f;
     float w = 0f;
@@ -216,6 +231,8 @@ public class RectF {
 package android.graphics;
 public class Rect {
   public int left, top, right, bottom;
+  public Rect() {}
+  public Rect(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
 }
 ''',
     'android/graphics/Typeface.java': r'''
@@ -506,6 +523,7 @@ public class Probe {
         checkProvider();
         checkPreview();
         checkSample();
+        if (System.getProperty("postcard.matrix.dir") != null) dumpMatrix(System.getProperty("postcard.matrix.dir"));
         System.out.println("checks=" + checks + " failures=" + failures);
         if (failures > 0) System.exit(1);
     }
@@ -546,7 +564,7 @@ public class Probe {
         nearEq("template.today.titleX", t.titleX, 193f);
         nearEq("template.today.titleBase", t.titleBaseline, 148f);
         nearEq("template.today.relBase", t.relativeBaseline, 142f);
-        eq("template.version", PostcardTemplate.VERSION, 2);
+        eq("template.version", PostcardTemplate.VERSION, 4);
         ok("template.fromIdBlindbox", PostcardTemplate.fromId("blindbox") == b);
         ok("template.fromIdToday", PostcardTemplate.fromId("today") == t);
         ok("template.fromIdUnknown", PostcardTemplate.fromId("yuanfang") == null);
@@ -659,14 +677,7 @@ public class Probe {
         PostcardTemplate bb = PostcardTemplate.BLINDBOX;
         PostcardTemplate td = PostcardTemplate.TODAY;
         PostcardLayout.Metrics m = PostcardLayout.compute(bb, 1080f, 1440f);
-        nearEq("layout.photoBox.left", m.photoBox.left, 56f);
-        nearEq("layout.photoBox.top", m.photoBox.top, 198f);
-        nearEq("layout.photoBox.right", m.photoBox.right, 1024f);
-        nearEq("layout.photoBox.bottom", m.photoBox.bottom, 1268f);
-        nearEq("layout.photoBox.w", m.photoBox.width(), 968f);
-        nearEq("layout.photoBox.h", m.photoBox.height(), 1070f);
-        nearEq("layout.photoBox.centerX", (m.photoBox.left + m.photoBox.right) / 2f, 540f);
-        nearEq("layout.photoBox.centerY", (m.photoBox.top + m.photoBox.bottom) / 2f, 733f);
+        // 页首模板几何不变
         nearEq("layout.titleSize", m.titleSize, 74f);
         nearEq("layout.relativeRight", m.relativeRight, 1018f);
         nearEq("layout.relativeSize", m.relativeSize, 44f);
@@ -674,7 +685,6 @@ public class Probe {
         nearEq("layout.dateSize", m.dateSize, 72f);
         nearEq("layout.timeSize", m.timeSize, 46f);
         nearEq("layout.timeGap", m.timeGap, 48f);
-        nearEq("layout.footerBaseline", m.footerBaseline, 1366f);
         nearEq("layout.brandSize", m.brandSize, 46f);
         nearEq("layout.brandRight", m.brandRight, 1024f);
         nearEq("layout.brandIconGap", m.brandIconGap, 24f);
@@ -696,107 +706,139 @@ public class Probe {
         nearEq("layout.today.titleX", mt.titleX, 193f);
         nearEq("layout.today.titleBase", mt.titleBaseline, 148f);
         nearEq("layout.today.relBase", mt.relativeBaseline, 142f);
-        nearEq("layout.today.photoBox.bottom", mt.photoBox.bottom, 1268f);
-        ok("layout.photoAboveFooter", m.photoBox.bottom < m.footerBaseline - m.dateSize);
-        ok("layout.footerInsideCanvas", m.footerBaseline + 8f < PostcardLayout.HEIGHT);
-        ok("layout.brandRightInsidePhotoWidth", m.brandRight <= m.photoBox.right);
         ok("layout.titleRightOfIcon", m.titleX > m.iconBox.right);
 
-        // 3:4：按高度适配，左右居中
-        nearEq("layout.3x4.w", m.photoRect.width(), 802.5f);
-        nearEq("layout.3x4.h", m.photoRect.height(), 1070f);
-        nearEq("layout.3x4.left", m.photoRect.left, 138.75f);
-        nearEq("layout.3x4.top", m.photoRect.top, 198f);
-        // 4:3：按宽度适配，上下居中
+        // 方案 A：画布宽 1080，高随照片比例（968×h/w，限制 16:9~3:4）与附加行数变化
+        eq("layout.canvasWidth", m.canvasWidth, 1080);
+        eq("layout.canvasHeight.3x4", m.canvasHeight, 1661);
+        nearEq("layout.3x4.photoLeft", m.photoBox.left, 56f);
+        nearEq("layout.3x4.photoTop", m.photoBox.top, 196f);
+        nearEq("layout.3x4.photoRight", m.photoBox.right, 1024f);
+        nearEq("layout.3x4.photoH", m.photoBox.height(), 1290.6667f);
+        nearEq("layout.3x4.photoBottom", m.photoBox.bottom, 1486.6666f);
+        nearEq("layout.3x4.footerBaseline", m.footerBaseline, 1586.6667f);
+        nearEq("layout.3x4.brandBaseline", m.brandBaseline, 1586.6667f);
+        nearEq("layout.3x4.srcLeft", m.photoSource.left, 0f);
+        nearEq("layout.3x4.srcTop", m.photoSource.top, 0f);
+        nearEq("layout.3x4.srcW", m.photoSource.width(), 1080f);
+        nearEq("layout.3x4.srcH", m.photoSource.height(), 1440f);
+        nearEq("layout.3x4.destTop", m.photoRect.top, 196f);
+        nearEq("layout.3x4.destBottom", m.photoRect.bottom, 1486.6666f);
+
+        // 4:3：宽 968 高 726，画布 1096
         PostcardLayout.Metrics l43 = PostcardLayout.compute(bb, 1440f, 1080f);
-        nearEq("layout.4x3.w", l43.photoRect.width(), 968f);
-        nearEq("layout.4x3.h", l43.photoRect.height(), 726f);
-        nearEq("layout.4x3.left", l43.photoRect.left, 56f);
-        nearEq("layout.4x3.top", l43.photoRect.top, 370f);
-        // 全景 3:1
+        nearEq("layout.4x3.photoH", l43.photoBox.height(), 726f);
+        nearEq("layout.4x3.footerBaseline", l43.footerBaseline, 1022f);
+        eq("layout.4x3.height", l43.canvasHeight, 1096);
+        nearEq("layout.4x3.srcW", l43.photoSource.width(), 1440f);
+        nearEq("layout.4x3.srcH", l43.photoSource.height(), 1080f);
+
+        // 全景 3:1：夹到 16:9 下限 544.5，中心横向裁剪
         PostcardLayout.Metrics pano = PostcardLayout.compute(bb, 3000f, 1000f);
-        nearEq("layout.pano.w", pano.photoRect.width(), 968f);
-        nearEq("layout.pano.h", pano.photoRect.height(), 322.6667f);
-        nearEq("layout.pano.top", pano.photoRect.top, 571.6667f);
-        // 超长竖图 1:3
+        nearEq("layout.pano.photoH", pano.photoBox.height(), 544.5f);
+        nearEq("layout.pano.footerBaseline", pano.footerBaseline, 840.5f);
+        eq("layout.pano.height", pano.canvasHeight, 915);
+        nearEq("layout.pano.srcW", pano.photoSource.width(), 1777.7778f);
+        nearEq("layout.pano.srcH", pano.photoSource.height(), 1000f);
+        nearEq("layout.pano.srcLeft", pano.photoSource.left, 611.1111f);
+
+        // 超长竖图 1:3：夹到 3:4 上限 1290.6667，中心纵向裁剪
         PostcardLayout.Metrics tall = PostcardLayout.compute(bb, 1000f, 3000f);
-        nearEq("layout.tall.h", tall.photoRect.height(), 1070f);
-        nearEq("layout.tall.w", tall.photoRect.width(), 356.6667f);
-        nearEq("layout.tall.left", tall.photoRect.left, 361.6667f);
-        nearEq("layout.tall.top", tall.photoRect.top, 198f);
+        nearEq("layout.tall.photoH", tall.photoBox.height(), 1290.6667f);
+        nearEq("layout.tall.srcW", tall.photoSource.width(), 1000f);
+        nearEq("layout.tall.srcH", tall.photoSource.height(), 1333.3333f);
+        nearEq("layout.tall.srcTop", tall.photoSource.top, 833.3333f);
+
         // 1:1
         PostcardLayout.Metrics sq = PostcardLayout.compute(bb, 2000f, 2000f);
-        nearEq("layout.1x1.w", sq.photoRect.width(), 968f);
-        nearEq("layout.1x1.h", sq.photoRect.height(), 968f);
-        nearEq("layout.1x1.left", sq.photoRect.left, 56f);
-        nearEq("layout.1x1.top", sq.photoRect.top, 249f);
-        // 9:16
+        nearEq("layout.1x1.photoH", sq.photoBox.height(), 968f);
+        nearEq("layout.1x1.footerBaseline", sq.footerBaseline, 1264f);
+        eq("layout.1x1.height", sq.canvasHeight, 1338);
+
+        // 9:16：夹高并纵向裁剪
         PostcardLayout.Metrics p916 = PostcardLayout.compute(td, 900f, 1600f);
-        nearEq("layout.9x16.w", p916.photoRect.width(), 601.875f);
-        nearEq("layout.9x16.h", p916.photoRect.height(), 1070f);
-        nearEq("layout.9x16.left", p916.photoRect.left, 239.0625f);
-        nearEq("layout.9x16.top", p916.photoRect.top, 198f);
-        // 16:9
+        nearEq("layout.9x16.photoH", p916.photoBox.height(), 1290.6667f);
+        nearEq("layout.9x16.srcW", p916.photoSource.width(), 900f);
+        nearEq("layout.9x16.srcH", p916.photoSource.height(), 1200f);
+        nearEq("layout.9x16.srcTop", p916.photoSource.top, 200f);
+
+        // 16:9：不裁剪
         PostcardLayout.Metrics l169 = PostcardLayout.compute(td, 1600f, 900f);
-        nearEq("layout.16x9.w", l169.photoRect.width(), 968f);
-        nearEq("layout.16x9.h", l169.photoRect.height(), 544.5f);
-        nearEq("layout.16x9.top", l169.photoRect.top, 460.75f);
+        nearEq("layout.16x9.photoH", l169.photoBox.height(), 544.5f);
+        nearEq("layout.16x9.srcW", l169.photoSource.width(), 1600f);
+        nearEq("layout.16x9.srcH", l169.photoSource.height(), 900f);
+
         // 超小 1×1
         PostcardLayout.Metrics tiny = PostcardLayout.compute(td, 1f, 1f);
-        nearEq("layout.tiny.w", tiny.photoRect.width(), 968f);
-        nearEq("layout.tiny.h", tiny.photoRect.height(), 968f);
-        nearEq("layout.tiny.top", tiny.photoRect.top, 249f);
-        // 极端超宽 10000×10
-        PostcardLayout.Metrics wide = PostcardLayout.compute(bb, 10000f, 10f);
-        nearEq("layout.extWide.w", wide.photoRect.width(), 968f);
-        nearEq("layout.extWide.h", wide.photoRect.height(), 0.968f);
-        nearEq("layout.extWide.top", wide.photoRect.top, 732.516f);
-        // 极端超长 10×10000
-        PostcardLayout.Metrics longThin = PostcardLayout.compute(bb, 10f, 10000f);
-        nearEq("layout.extTall.w", longThin.photoRect.width(), 1.07f);
-        nearEq("layout.extTall.h", longThin.photoRect.height(), 1070f);
-        nearEq("layout.extTall.left", longThin.photoRect.left, 539.465f);
+        nearEq("layout.tiny.photoH", tiny.photoBox.height(), 968f);
+        nearEq("layout.tiny.srcW", tiny.photoSource.width(), 1f);
+        nearEq("layout.tiny.srcH", tiny.photoSource.height(), 1f);
 
+        // 极端超宽 10000×10：夹高、源横向中心裁剪
+        PostcardLayout.Metrics wide = PostcardLayout.compute(bb, 10000f, 10f);
+        nearEq("layout.extWide.photoH", wide.photoBox.height(), 544.5f);
+        nearEq("layout.extWide.srcH", wide.photoSource.height(), 10f);
+        nearEq("layout.extWide.srcW", wide.photoSource.width(), 17.7778f);
+        nearEq("layout.extWide.srcLeft", wide.photoSource.left, 4991.1111f);
+
+        // 极端超长 10×10000：夹高、源纵向中心裁剪
+        PostcardLayout.Metrics longThin = PostcardLayout.compute(bb, 10f, 10000f);
+        nearEq("layout.extTall.photoH", longThin.photoBox.height(), 1290.6667f);
+        nearEq("layout.extTall.srcW", longThin.photoSource.width(), 10f);
+        nearEq("layout.extTall.srcH", longThin.photoSource.height(), 13.3333f);
+        nearEq("layout.extTall.srcTop", longThin.photoSource.top, 4993.3333f);
+
+        // 不变量：目的地宽 968 铺满；源在源图内、居中、比例=目标比例；画布高=末行基线+74 向上取整
         PostcardLayout.Metrics[] all = {m, l43, pano, tall, sq, p916, l169, tiny, wide, longThin};
         float[][] src = {{1080f, 1440f}, {1440f, 1080f}, {3000f, 1000f}, {1000f, 3000f},
                 {2000f, 2000f}, {900f, 1600f}, {1600f, 900f}, {1f, 1f}, {10000f, 10f}, {10f, 10000f}};
-        boolean inside = true, centered = true, ar = true;
+        boolean dest = true, inside = true, centered = true, ar = true, heightOk = true;
         for (int i = 0; i < all.length; i++) {
-            PostcardLayout.Box r = all[i].photoRect;
-            PostcardLayout.Box b = all[i].photoBox;
-            if (r.left < b.left - 0.01f || r.top < b.top - 0.01f || r.right > b.right + 0.01f || r.bottom > b.bottom + 0.01f) inside = false;
-            if (!near(r.left - b.left, b.right - r.right) || !near(r.top - b.top, b.bottom - r.bottom)) centered = false;
-            float want = src[i][0] / src[i][1];
-            float got = r.width() / r.height();
-            if (Math.abs(got - want) > want * 1e-4f + 1e-4f) ar = false;
+            PostcardLayout.Metrics q = all[i];
+            if (!near(q.photoRect.width(), 968f) || !near(q.photoRect.left, 56f)
+                    || !near(q.photoRect.top, 196f) || !near(q.photoRect.bottom, q.footerBaseline - 100f)) dest = false;
+            PostcardLayout.Box s = q.photoSource;
+            if (s.left < -0.01f || s.top < -0.01f || s.right > src[i][0] + 0.01f || s.bottom > src[i][1] + 0.01f) inside = false;
+            if (!near(s.left, src[i][0] - s.right) || !near(s.top, src[i][1] - s.bottom)) centered = false;
+            float want = q.photoRect.width() / q.photoRect.height();
+            float got = s.width() / s.height();
+            if (Math.abs(got - want) > want * 1e-3f + 1e-3f) ar = false;
+            float last = Math.max(q.footerBaseline, q.metaFirstBaseline + (q.metaLineCount - 1) * q.metaLineHeight);
+            if (q.canvasHeight != (int) Math.ceil(last + 74f)) heightOk = false;
         }
-        ok("layout.photoInsideBox", inside);
-        ok("layout.photoCentered", centered);
-        ok("layout.photoAspectPreserved", ar);
-        // 附加行（地点/文案）布局：页脚底对齐 1400，日期与照片区随行数上移
+        ok("layout.destFillsWidth", dest);
+        ok("layout.srcInsideBitmap", inside);
+        ok("layout.srcCentered", centered);
+        ok("layout.srcMatchesDestAspect", ar);
+        ok("layout.heightFromLastBaseline", heightOk);
+
+        // 附加行（地点/文案）：日期下方依次排，画布高度随行数增加
         nearEq("layout.metaSize", PostcardLayout.META_SIZE, 34f);
         nearEq("layout.metaLineHeight", PostcardLayout.META_LINE_HEIGHT, 46f);
         nearEq("layout.metaMaxWidth", PostcardLayout.META_MAX_WIDTH, 778f);
-        nearEq("layout.metaBottom", PostcardLayout.META_BOTTOM_BASELINE, 1400f);
+        nearEq("layout.dateToMetaGap", PostcardLayout.DATE_TO_META_GAP, 58f);
+        nearEq("layout.bottomPadding", PostcardLayout.BOTTOM_PADDING, 74f);
         PostcardLayout.Metrics mm1 = PostcardLayout.compute(bb, 1080f, 1440f, 1);
-        nearEq("layout.meta1.first", mm1.metaFirstBaseline, 1400f);
-        nearEq("layout.meta1.dateBase", mm1.footerBaseline, 1342f);
-        nearEq("layout.meta1.brandBase", mm1.brandBaseline, 1400f);
-        nearEq("layout.meta1.photoBottom", mm1.photoBox.bottom, 1268f);
+        nearEq("layout.meta1.first", mm1.metaFirstBaseline, 1644.6667f);
+        nearEq("layout.meta1.dateBase", mm1.footerBaseline, 1586.6667f);
+        nearEq("layout.meta1.brandBase", mm1.brandBaseline, 1644.6667f);
+        nearEq("layout.meta1.photoBottom", mm1.photoBox.bottom, 1486.6666f);
+        nearEq("layout.meta1.photoH", mm1.photoBox.height(), 1290.6667f);
         nearEq("layout.meta1.count", mm1.metaLineCount, 1f);
+        eq("layout.meta1.height", mm1.canvasHeight, 1719);
         PostcardLayout.Metrics mm2 = PostcardLayout.compute(bb, 1080f, 1440f, 2);
-        nearEq("layout.meta2.first", mm2.metaFirstBaseline, 1354f);
-        nearEq("layout.meta2.dateBase", mm2.footerBaseline, 1296f);
-        nearEq("layout.meta2.photoBottom", mm2.photoBox.bottom, 1222f);
-        nearEq("layout.meta2.brandBase", mm2.brandBaseline, 1400f);
+        nearEq("layout.meta2.first", mm2.metaFirstBaseline, 1644.6667f);
+        nearEq("layout.meta2.dateBase", mm2.footerBaseline, 1586.6667f);
+        nearEq("layout.meta2.brandBase", mm2.brandBaseline, 1690.6667f);
+        eq("layout.meta2.height", mm2.canvasHeight, 1765);
         PostcardLayout.Metrics mm4 = PostcardLayout.compute(td, 1080f, 1440f, 4);
-        nearEq("layout.meta4.first", mm4.metaFirstBaseline, 1262f);
-        nearEq("layout.meta4.dateBase", mm4.footerBaseline, 1204f);
-        nearEq("layout.meta4.photoBottom", mm4.photoBox.bottom, 1130f);
-        nearEq("layout.meta4.photoH", mm4.photoBox.height(), 932f);
+        nearEq("layout.meta4.first", mm4.metaFirstBaseline, 1644.6667f);
+        nearEq("layout.meta4.brandBase", mm4.brandBaseline, 1782.6667f);
+        nearEq("layout.meta4.photoH", mm4.photoBox.height(), 1290.6667f);
+        eq("layout.meta4.height", mm4.canvasHeight, 1857);
         ok("layout.meta4.dateClearOfPhoto", mm4.footerBaseline - 66f > mm4.photoBox.bottom);
-        ok("layout.meta4.insideCanvas", mm4.metaFirstBaseline + 3 * PostcardLayout.META_LINE_HEIGHT + 10f < PostcardLayout.HEIGHT);
-        ok("layout.metaAbovePhoto", mm2.footerBaseline < mm2.photoBox.bottom || mm2.photoBox.bottom < 1268f);
+        ok("layout.meta4.insideCanvas", mm4.brandBaseline + 74f <= mm4.canvasHeight);
+        ok("layout.metaAbovePhoto", mm2.footerBaseline > mm2.photoBox.bottom);
         try {
             PostcardLayout.compute(bb, 0f, 100f);
             ok("layout.badPhotoSize", false);
@@ -929,17 +971,17 @@ public class Probe {
                 .year("1 年前").fullDate("2025.11.14").time("16:28").sourceLabel("回忆盲盒").build();
         Bitmap out = PostcardRenderer.render(b, photo);
         eq("render.sizeW", out.getWidth(), 1080);
-        eq("render.sizeH", out.getHeight(), 1440);
+        eq("render.sizeH", out.getHeight(), 1661);
         Canvas c = Canvas.last;
         eq("render.firstOpColor", c.ops.get(0), "color");
         eq("render.paperBlindbox", c.colors.get(0), 0xFFF8E8D9);
         eq("render.photoOpSecond", c.ops.get(1), "bitmap");
         eq("render.photoSrcW", c.bitmaps.get(0)[4], 1080f);
         eq("render.photoSrcH", c.bitmaps.get(0)[5], 1440f);
-        nearEq("render.photoRect.left", c.bitmaps.get(0)[0], 138.75f);
-        nearEq("render.photoRect.top", c.bitmaps.get(0)[1], 198f);
-        nearEq("render.photoRect.right", c.bitmaps.get(0)[2], 941.25f);
-        nearEq("render.photoRect.bottom", c.bitmaps.get(0)[3], 1268f);
+        nearEq("render.photoRect.left", c.bitmaps.get(0)[0], 56f);
+        nearEq("render.photoRect.top", c.bitmaps.get(0)[1], 196f);
+        nearEq("render.photoRect.right", c.bitmaps.get(0)[2], 1024f);
+        nearEq("render.photoRect.bottom", c.bitmaps.get(0)[3], 1486.6666f);
         eq("render.textCount", c.texts.size(), 5);
         ok("render.hasTitleBlindbox", c.texts.contains("回忆盲盒"));
         ok("render.hasRelative", c.texts.contains("1 年前"));
@@ -958,16 +1000,25 @@ public class Probe {
         int di = c.texts.indexOf("2025.11.14");
         nearEq("render.dateSize", c.textPos.get(di)[2], 72f);
         nearEq("render.dateX", c.textPos.get(di)[0], 56f);
-        nearEq("render.dateBaseline", c.textPos.get(di)[1], 1366f);
+        nearEq("render.dateBaseline", c.textPos.get(di)[1], 1586.6667f);
         int mi = c.texts.indexOf("16:28");
         nearEq("render.timeSize", c.textPos.get(mi)[2], 46f);
-        nearEq("render.timeBaseline", c.textPos.get(mi)[1], 1366f);
+        nearEq("render.timeBaseline", c.textPos.get(mi)[1], 1586.6667f);
         float dateW = 10 * 0.55f * 72f;
         nearEq("render.timeAfterDate", c.textPos.get(mi)[0], 56f + dateW + 48f);
         int bi = c.texts.indexOf("遇影");
         nearEq("render.brandSize", c.textPos.get(bi)[2], 46f);
-        nearEq("render.brandBaseline", c.textPos.get(bi)[1], 1366f);
+        nearEq("render.brandBaseline", c.textPos.get(bi)[1], 1586.6667f);
         nearEq("render.brandRightAligned", c.textPos.get(bi)[0] + 2f * 46f, 1024f);
+        // 字体层级：标题/品牌粗体衬线；日期/时间/相对年份常规衬线 + 等高数字；附加行常规
+        ok("render.fontTitleBold", c.textFakeBold.get(ti));
+        ok("render.fontBrandBold", c.textFakeBold.get(bi));
+        ok("render.fontDateNotBold", !c.textFakeBold.get(di));
+        ok("render.fontTimeNotBold", !c.textFakeBold.get(mi));
+        ok("render.fontRelNotBold", !c.textFakeBold.get(ri));
+        eq("render.fontDateLnum", c.textFontFeature.get(di), "lnum");
+        eq("render.fontTimeLnum", c.textFontFeature.get(mi), "lnum");
+        eq("render.fontRelLnum", c.textFontFeature.get(ri), "lnum");
         boolean inkBlindbox = true;
         for (int col : c.textColors) if (col != 0xFF172E54) inkBlindbox = false;
         ok("render.textInkBlindbox", inkBlindbox);
@@ -996,7 +1047,7 @@ public class Probe {
         ok("render.blindboxIconInsideBox", headerInside);
         // 品牌几何：图标紧挨「遇影」左侧且不越画布
         float brandIconX = 1024f - 92f - 24f - 52f;
-        float brandIconY = 1366f - 38f;
+        float brandIconY = 1586.6667f - 38f;
         boolean brandInside = true;
         for (int i = 6; i < 9; i++) {
             float[] bb = c.pathBounds.get(i);
@@ -1061,16 +1112,24 @@ public class Probe {
         PostcardRenderer.render(b, new Bitmap(3000, 1000));
         Canvas cp = Canvas.last;
         nearEq("render.panoW", cp.bitmaps.get(0)[2] - cp.bitmaps.get(0)[0], 968f);
-        nearEq("render.panoH", cp.bitmaps.get(0)[3] - cp.bitmaps.get(0)[1], 322.6667f);
+        nearEq("render.panoH", cp.bitmaps.get(0)[3] - cp.bitmaps.get(0)[1], 544.5f);
         nearEq("render.panoLeft", cp.bitmaps.get(0)[0], 56f);
-        nearEq("render.panoDateBaseline", cp.textPos.get(cp.texts.indexOf("2025.11.14"))[1], 1366f);
+        nearEq("render.panoSrcLeft", cp.bitmapSrc.get(0)[0], 611f);
+        nearEq("render.panoSrcTop", cp.bitmapSrc.get(0)[1], 0f);
+        nearEq("render.panoSrcRight", cp.bitmapSrc.get(0)[2], 2389f);
+        nearEq("render.panoSrcBottom", cp.bitmapSrc.get(0)[3], 1000f);
+        nearEq("render.panoDateBaseline", cp.textPos.get(cp.texts.indexOf("2025.11.14"))[1], 840.5f);
         nearEq("render.panoTitleX", cp.textPos.get(cp.texts.indexOf("回忆盲盒"))[0], 186f);
         PostcardRenderer.render(b, new Bitmap(1000, 3000));
         Canvas ct = Canvas.last;
-        nearEq("render.tallW", ct.bitmaps.get(0)[2] - ct.bitmaps.get(0)[0], 356.6667f);
-        nearEq("render.tallH", ct.bitmaps.get(0)[3] - ct.bitmaps.get(0)[1], 1070f);
-        nearEq("render.tallLeft", ct.bitmaps.get(0)[0], 361.6667f);
-        nearEq("render.tallTop", ct.bitmaps.get(0)[1], 198f);
+        nearEq("render.tallW", ct.bitmaps.get(0)[2] - ct.bitmaps.get(0)[0], 968f);
+        nearEq("render.tallH", ct.bitmaps.get(0)[3] - ct.bitmaps.get(0)[1], 1290.6667f);
+        nearEq("render.tallLeft", ct.bitmaps.get(0)[0], 56f);
+        nearEq("render.tallTop", ct.bitmaps.get(0)[1], 196f);
+        nearEq("render.tallSrcLeft", ct.bitmapSrc.get(0)[0], 0f);
+        nearEq("render.tallSrcTop", ct.bitmapSrc.get(0)[1], 833f);
+        nearEq("render.tallSrcRight", ct.bitmapSrc.get(0)[2], 1000f);
+        nearEq("render.tallSrcBottom", ct.bitmapSrc.get(0)[3], 2167f);
         PostcardRenderer.render(b, new Bitmap(1, 1));
         Canvas c1 = Canvas.last;
         nearEq("render.tinyW", c1.bitmaps.get(0)[2] - c1.bitmaps.get(0)[0], 968f);
@@ -1090,14 +1149,15 @@ public class Probe {
         eq("render.cityTextCount", cCity.texts.size(), 5);
         int cityIdx = cCity.texts.indexOf("杭州");
         ok("render.cityDrawn", cityIdx >= 0);
-        nearEq("render.cityBaseline", cCity.textPos.get(cityIdx)[1], 1400f);
+        nearEq("render.cityBaseline", cCity.textPos.get(cityIdx)[1], 1644.6667f);
         nearEq("render.cityX", cCity.textPos.get(cityIdx)[0], 56f);
         nearEq("render.citySize", cCity.textPos.get(cityIdx)[2], 34f);
+        ok("render.fontMetaNotBold", !cCity.textFakeBold.get(cityIdx));
         int dateIdxC = cCity.texts.indexOf("2025.11.14");
-        nearEq("render.cityDateBaseline", cCity.textPos.get(dateIdxC)[1], 1342f);
-        nearEq("render.cityPhotoBottom", cCity.bitmaps.get(0)[3], 1268f);
+        nearEq("render.cityDateBaseline", cCity.textPos.get(dateIdxC)[1], 1586.6667f);
+        nearEq("render.cityPhotoBottom", cCity.bitmaps.get(0)[3], 1486.6666f);
         int brandIdxC = cCity.texts.indexOf("遇影");
-        nearEq("render.cityBrandBaseline", cCity.textPos.get(brandIdxC)[1], 1400f);
+        nearEq("render.cityBrandBaseline", cCity.textPos.get(brandIdxC)[1], 1644.6667f);
         // 地点+文案：顺序 日期时间 → 地点 → 文案，照片区随行数上移
         PostcardRenderer.render(PostcardSpec.builder(PostcardTemplate.TODAY)
                 .city("杭州").showLocation(true).caption("那年冬天的雪")
@@ -1110,14 +1170,14 @@ public class Probe {
         int capIdx = cm.texts.indexOf("那年冬天的雪");
         int bIdx = cm.texts.indexOf("遇影");
         ok("render.metaOrder", dIdx >= 0 && tIdx > dIdx && ciIdx > tIdx && capIdx > ciIdx && bIdx > capIdx);
-        nearEq("render.metaDateBaseline", cm.textPos.get(dIdx)[1], 1296f);
-        nearEq("render.metaCityBaseline", cm.textPos.get(ciIdx)[1], 1354f);
-        nearEq("render.metaCaptionBaseline", cm.textPos.get(capIdx)[1], 1400f);
-        nearEq("render.metaBrandBaseline", cm.textPos.get(bIdx)[1], 1400f);
-        nearEq("render.metaPhotoBottom", cm.bitmaps.get(0)[3], 1222f);
-        nearEq("render.metaPhotoTop", cm.bitmaps.get(0)[1], 198f);
-        nearEq("render.metaPhotoW", cm.bitmaps.get(0)[2] - cm.bitmaps.get(0)[0], 768f);
-        nearEq("render.metaPhotoLeft", cm.bitmaps.get(0)[0], 156f);
+        nearEq("render.metaDateBaseline", cm.textPos.get(dIdx)[1], 1586.6667f);
+        nearEq("render.metaCityBaseline", cm.textPos.get(ciIdx)[1], 1644.6667f);
+        nearEq("render.metaCaptionBaseline", cm.textPos.get(capIdx)[1], 1690.6667f);
+        nearEq("render.metaBrandBaseline", cm.textPos.get(bIdx)[1], 1690.6667f);
+        nearEq("render.metaPhotoBottom", cm.bitmaps.get(0)[3], 1486.6666f);
+        nearEq("render.metaPhotoTop", cm.bitmaps.get(0)[1], 196f);
+        nearEq("render.metaPhotoW", cm.bitmaps.get(0)[2] - cm.bitmaps.get(0)[0], 968f);
+        nearEq("render.metaPhotoLeft", cm.bitmaps.get(0)[0], 56f);
         // 仅文案：紧跟日期下方
         PostcardRenderer.render(PostcardSpec.builder(PostcardTemplate.BLINDBOX)
                 .caption("只有一句话").fullDate("2025.11.14").time("16:28").build(), photo);
@@ -1125,9 +1185,9 @@ public class Probe {
         eq("render.captionOnlyCount", cCap.texts.size(), 5);
         int capOnlyIdx = cCap.texts.indexOf("只有一句话");
         ok("render.captionOnlyDrawn", capOnlyIdx >= 0);
-        nearEq("render.captionOnlyBaseline", cCap.textPos.get(capOnlyIdx)[1], 1400f);
-        nearEq("render.captionOnlyDateBaseline", cCap.textPos.get(cCap.texts.indexOf("2025.11.14"))[1], 1342f);
-        nearEq("render.captionOnlyPhotoBottom", cCap.bitmaps.get(0)[3], 1268f);
+        nearEq("render.captionOnlyBaseline", cCap.textPos.get(capOnlyIdx)[1], 1644.6667f);
+        nearEq("render.captionOnlyDateBaseline", cCap.textPos.get(cCap.texts.indexOf("2025.11.14"))[1], 1586.6667f);
+        nearEq("render.captionOnlyPhotoBottom", cCap.bitmaps.get(0)[3], 1486.6666f);
         // 地点关 + 有城市 + 有文案：只画文案
         PostcardRenderer.render(PostcardSpec.builder(PostcardTemplate.TODAY)
                 .city("杭州").showLocation(false).caption("只画文案")
@@ -1157,9 +1217,9 @@ public class Probe {
         }
         eq("render.longCaptionLines", capLines, 3);
         eq("render.longCaptionJoined", joined.toString(), longCap);
-        nearEq("render.longCaptionFirstBaseline", firstMetaY, 1308f);
-        nearEq("render.longCaptionDateBaseline", cLong.textPos.get(cLong.texts.indexOf("2025.11.14"))[1], 1250f);
-        nearEq("render.longCaptionPhotoBottom", cLong.bitmaps.get(0)[3], 1176f);
+        nearEq("render.longCaptionFirstBaseline", firstMetaY, 1644.6667f);
+        nearEq("render.longCaptionDateBaseline", cLong.textPos.get(cLong.texts.indexOf("2025.11.14"))[1], 1586.6667f);
+        nearEq("render.longCaptionPhotoBottom", cLong.bitmaps.get(0)[3], 1486.6666f);
         ok("render.longCaptionNoEllipsis", !joined.toString().contains("\u2026"));
 
         // 兼容旧 payload：旧版 meta 键等由页面层映射后传本次的字段；渲染器不接受未知模板
@@ -1394,13 +1454,14 @@ public class Probe {
         Bitmap out = PostcardRenderer.render(b, new Bitmap(1280, 960));
         Canvas c = Canvas.last;
         float[] r = c.bitmaps.get(0);
-        // 4:3 照片：按宽适配 968 宽、726 高、上下居中
+        // 4:3 照片：宽 968、高 726、顶边固定 198；画布随照片自适应为 1080×1096
         nearEq("sample.photoW", r[2] - r[0], 968f);
         nearEq("sample.photoH", r[3] - r[1], 726f);
-        nearEq("sample.photoTop", r[1], 370f);
+        nearEq("sample.photoTop", r[1], 196f);
         nearEq("sample.photoLeft", r[0], 56f);
+        eq("sample.height4x3", out.getHeight(), 1096);
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"template\":\"").append(b.template.id).append("\",\"w\":1080,\"h\":1440,\"paper\":\"#")
+        sb.append("{\"template\":\"").append(b.template.id).append("\",\"w\":1080,\"h\":").append(out.getHeight()).append(",\"paper\":\"#")
                 .append(String.format("%06X", b.template.paperColor & 0xFFFFFF)).append("\",\"ink\":\"#")
                 .append(String.format("%06X", b.template.inkColor & 0xFFFFFF)).append("\",");
         sb.append("\"photo\":[").append(r[0]).append(",").append(r[1]).append(",").append(r[2] - r[0]).append(",").append(r[3] - r[1]).append("],");
@@ -1417,7 +1478,10 @@ public class Probe {
             float[] p = c.pathBounds.get(i);
             if (i > 0) sb.append(",");
             sb.append("{\"style\":\"").append(c.pathStyles.get(i)).append("\",\"stroke\":").append(c.pathStrokes.get(i))
-                    .append(",\"bbox\":[").append(round2(p[0])).append(",").append(round2(p[1])).append(",")
+                    .append(",\"fill\":").append(c.pathStyles.get(i).equals("STROKE") ? "false" : "true")
+                    .append(",\"color\":\"#").append(String.format("%06X", c.pathColors.get(i) & 0xFFFFFF)).append("\"")
+                    .append(",\"cmds\":\"").append(c.pathCmds.get(i).replace("\\", "\\\\").replace("\"", "\\\""))
+                    .append("\",\"bbox\":[").append(round2(p[0])).append(",").append(round2(p[1])).append(",")
                     .append(round2(p[2])).append(",").append(round2(p[3])).append("]}");
         }
         sb.append("]}\n");
@@ -1429,11 +1493,11 @@ public class Probe {
         ok("sample.hasTemplate", sb.toString().contains("\"template\":\"blindbox\""));
         PostcardSpec t = PostcardSpec.builder(PostcardTemplate.TODAY)
                 .year("1 年前").fullDate("2025.12.31").time("19:02").sourceLabel("那年今日").build();
-        PostcardRenderer.render(t, new Bitmap(1080, 1440));
+        Bitmap out2 = PostcardRenderer.render(t, new Bitmap(1080, 1440));
         Canvas c2 = Canvas.last;
         StringBuilder sb2 = new StringBuilder();
         float[] r2 = c2.bitmaps.get(0);
-        sb2.append("{\"template\":\"").append(t.template.id).append("\",\"w\":1080,\"h\":1440,\"paper\":\"#")
+        sb2.append("{\"template\":\"").append(t.template.id).append("\",\"w\":1080,\"h\":").append(out2.getHeight()).append(",\"paper\":\"#")
                 .append(String.format("%06X", t.template.paperColor & 0xFFFFFF)).append("\",\"ink\":\"#")
                 .append(String.format("%06X", t.template.inkColor & 0xFFFFFF)).append("\",");
         sb2.append("\"photo\":[").append(r2[0]).append(",").append(r2[1]).append(",").append(r2[2] - r2[0]).append(",").append(r2[3] - r2[1]).append("],");
@@ -1449,7 +1513,10 @@ public class Probe {
             float[] p = c2.pathBounds.get(i);
             if (i > 0) sb2.append(",");
             sb2.append("{\"style\":\"").append(c2.pathStyles.get(i)).append("\",\"stroke\":").append(c2.pathStrokes.get(i))
-                    .append(",\"bbox\":[").append(round2(p[0])).append(",").append(round2(p[1])).append(",")
+                    .append(",\"fill\":").append(c2.pathStyles.get(i).equals("STROKE") ? "false" : "true")
+                    .append(",\"color\":\"#").append(String.format("%06X", c2.pathColors.get(i) & 0xFFFFFF)).append("\"")
+                    .append(",\"cmds\":\"").append(c2.pathCmds.get(i).replace("\\", "\\\\").replace("\"", "\\\""))
+                    .append("\",\"bbox\":[").append(round2(p[0])).append(",").append(round2(p[1])).append(",")
                     .append(round2(p[2])).append(",").append(round2(p[3])).append("]}");
         }
         sb2.append("]}\n");
@@ -1475,18 +1542,20 @@ public class Probe {
                 .year("").showYear(false).fullDate("2025.11.14").time("16:28")
                 .sourceLabel("回忆盲盒").city("杭州").showLocation(true)
                 .caption("那天傍晚的西湖，风很大，但我们谁都没说冷。").build();
-        PostcardRenderer.render(m, new Bitmap(1280, 960));
+        Bitmap out3 = PostcardRenderer.render(m, new Bitmap(1280, 960));
         Canvas c3m = Canvas.last;
         PostcardLayout.Metrics mm = PostcardLayout.compute(PostcardTemplate.BLINDBOX, 1280, 960, 2);
         eq("sample.metaLineCount", mm.metaLineCount, 2);
         float[] r3 = c3m.bitmaps.get(0);
-        ok("sample.metaPhotoBottom", r3[3] < 1222f && mm.photoBox.bottom == 1222f);
+        nearEq("sample.metaPhotoBottom", r3[3], mm.photoBox.bottom);
+        nearEq("sample.metaPhotoBottomValue", mm.photoBox.bottom, 922f);
+        eq("sample.metaHeight", out3.getHeight(), (int) Math.ceil(mm.brandBaseline + 74f));
         nearEq("sample.metaDateBaseline", c3m.textPos.get(1)[1], mm.footerBaseline);
         nearEq("sample.metaCityBaseline", c3m.textPos.get(3)[1], mm.metaFirstBaseline);
         ok("sample.metaHideYear", !c3m.texts.contains("2025.11.14") && !c3m.texts.contains("1 年前"));
         ok("sample.metaCityCaption", c3m.texts.contains("杭州") && c3m.texts.get(4).startsWith("那天傍晚的西湖"));
         StringBuilder sb3 = new StringBuilder();
-        sb3.append("{\"template\":\"").append(m.template.id).append("\",\"w\":1080,\"h\":1440,\"showYear\":false,\"paper\":\"#")
+        sb3.append("{\"template\":\"").append(m.template.id).append("\",\"w\":1080,\"h\":").append(out3.getHeight()).append(",\"showYear\":false,\"paper\":\"#")
                 .append(String.format("%06X", m.template.paperColor & 0xFFFFFF)).append("\",\"ink\":\"#")
                 .append(String.format("%06X", m.template.inkColor & 0xFFFFFF)).append("\",");
         sb3.append("\"photo\":[").append(r3[0]).append(",").append(r3[1]).append(",").append(r3[2] - r3[0]).append(",")
@@ -1497,11 +1566,81 @@ public class Probe {
             sb3.append("{\"text\":\"").append(c3m.texts.get(i)).append("\",\"x\":").append(round2(p[0]))
                     .append(",\"baseline\":").append(round2(p[1])).append(",\"size\":").append(round2(p[2])).append("}");
         }
+        sb3.append("],\"paths\":[");
+        for (int i = 0; i < c3m.pathBounds.size(); i++) {
+            float[] p = c3m.pathBounds.get(i);
+            if (i > 0) sb3.append(",");
+            sb3.append("{\"style\":\"").append(c3m.pathStyles.get(i)).append("\",\"stroke\":").append(c3m.pathStrokes.get(i))
+                    .append(",\"fill\":").append(c3m.pathStyles.get(i).equals("STROKE") ? "false" : "true")
+                    .append(",\"color\":\"#").append(String.format("%06X", c3m.pathColors.get(i) & 0xFFFFFF)).append("\"")
+                    .append(",\"cmds\":\"").append(c3m.pathCmds.get(i).replace("\\", "\\\\").replace("\"", "\\\""))
+                    .append("\",\"bbox\":[").append(round2(p[0])).append(",").append(round2(p[1])).append(",")
+                    .append(round2(p[2])).append(",").append(round2(p[3])).append("]}");
+        }
         sb3.append("]}\n");
         try (java.io.FileWriter fw = new java.io.FileWriter("postcard_sample_blindbox_meta.json")) {
             fw.write(sb3.toString());
         }
         ok("sample.written3", new java.io.File("postcard_sample_blindbox_meta.json").isFile());
+    }
+
+    static void writeSampleJson(File f, PostcardSpec spec, Bitmap out, Canvas c) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"template\":\"").append(spec.template.id).append("\",\"w\":1080,\"h\":").append(out.getHeight())
+                .append(",\"paper\":\"#").append(String.format("%06X", spec.template.paperColor & 0xFFFFFF))
+                .append("\",\"ink\":\"#").append(String.format("%06X", spec.template.inkColor & 0xFFFFFF)).append("\",");
+        float[] r = c.bitmaps.get(0);
+        sb.append("\"photo\":[").append(r[0]).append(",").append(r[1]).append(",").append(r[2] - r[0]).append(",")
+                .append(r[3] - r[1]).append("],\"texts\":[");
+        for (int i = 0; i < c.texts.size(); i++) {
+            float[] p = c.textPos.get(i);
+            if (i > 0) sb.append(",");
+            sb.append("{\"text\":\"").append(c.texts.get(i)).append("\",\"x\":").append(round2(p[0]))
+                    .append(",\"baseline\":").append(round2(p[1])).append(",\"size\":").append(round2(p[2])).append("}");
+        }
+        sb.append("],\"paths\":[");
+        for (int i = 0; i < c.pathBounds.size(); i++) {
+            float[] p = c.pathBounds.get(i);
+            if (i > 0) sb.append(",");
+            sb.append("{\"style\":\"").append(c.pathStyles.get(i)).append("\",\"stroke\":").append(c.pathStrokes.get(i))
+                    .append(",\"fill\":").append(c.pathStyles.get(i).equals("STROKE") ? "false" : "true")
+                    .append(",\"color\":\"#").append(String.format("%06X", c.pathColors.get(i) & 0xFFFFFF)).append("\"")
+                    .append(",\"cmds\":\"").append(c.pathCmds.get(i).replace("\\", "\\\\").replace("\"", "\\\""))
+                    .append("\",\"bbox\":[").append(round2(p[0])).append(",").append(round2(p[1])).append(",")
+                    .append(round2(p[2])).append(",").append(round2(p[3])).append("]}");
+        }
+        sb.append("]}\n");
+        try (java.io.FileWriter fw = new java.io.FileWriter(f)) {
+            fw.write(sb.toString());
+        }
+    }
+
+    static void dumpMatrix(String dir) throws Exception {
+        File d = new File(dir);
+        d.mkdirs();
+        int[][] sz = {{1280, 960}, {1080, 1440}, {1600, 900}, {1000, 1000}};
+        String[] rn = {"4x3", "3x4", "16x9", "1x1"};
+        for (int ti = 0; ti < 2; ti++) {
+            PostcardTemplate tpl = ti == 0 ? PostcardTemplate.BLINDBOX : PostcardTemplate.TODAY;
+            for (int i = 0; i < 4; i++) {
+                PostcardSpec sp = PostcardSpec.builder(tpl)
+                        .year("1 年前").fullDate(ti == 0 ? "2025.11.14" : "2025.12.31")
+                        .time(ti == 0 ? "16:28" : "19:02")
+                        .sourceLabel(ti == 0 ? "回忆盲盒" : "那年今日").build();
+                Bitmap o = PostcardRenderer.render(sp, new Bitmap(sz[i][0], sz[i][1]));
+                writeSampleJson(new File(d, "matrix_" + tpl.id + "_" + rn[i] + ".json"), sp, o, Canvas.last);
+            }
+        }
+        PostcardSpec m1 = PostcardSpec.builder(PostcardTemplate.BLINDBOX)
+                .year("1 年前").showYear(true).fullDate("2025.11.14").time("16:28").sourceLabel("回忆盲盒")
+                .city("杭州").showLocation(true).caption("那天傍晚的西湖，风很大，但我们谁都没说冷。").build();
+        Bitmap o1 = PostcardRenderer.render(m1, new Bitmap(1280, 960));
+        writeSampleJson(new File(d, "matrix_blindbox_meta.json"), m1, o1, Canvas.last);
+        PostcardSpec m2 = PostcardSpec.builder(PostcardTemplate.TODAY)
+                .year("").showYear(false).fullDate("2025.12.31").time("19:02").sourceLabel("那年今日")
+                .city("上海").showLocation(true).caption("初雪那天，我们在街角等一碗热汤面。").build();
+        Bitmap o2 = PostcardRenderer.render(m2, new Bitmap(1080, 1440));
+        writeSampleJson(new File(d, "matrix_today_meta_hideyear.json"), m2, o2, Canvas.last);
     }
 
     static void checkPreview() {
@@ -1614,6 +1753,8 @@ def main():
             java_cmd.insert(1, '-Dpostcard.sample.out=' + os.environ['POSTCARD_SAMPLE_OUT'])
         if os.environ.get('POSTCARD_SAMPLE_OUT2'):
             java_cmd.insert(1, '-Dpostcard.sample.out2=' + os.environ['POSTCARD_SAMPLE_OUT2'])
+        if os.environ.get('POSTCARD_MATRIX_DIR'):
+            java_cmd.insert(1, '-Dpostcard.matrix.dir=' + os.environ['POSTCARD_MATRIX_DIR'])
         r = subprocess.run(java_cmd, capture_output=True, text=True, timeout=120)
         print(r.stdout)
         if r.stderr.strip():

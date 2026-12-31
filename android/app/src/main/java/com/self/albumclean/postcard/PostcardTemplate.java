@@ -21,7 +21,7 @@ public enum PostcardTemplate {
           193f, 148f, 142f);
 
     /** 模板版本；渲染结果与分享前需一致。 */
-    public static final int VERSION = 2;
+    public static final int VERSION = 4;
 
     public final String id;
     public final String displayName;

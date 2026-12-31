@@ -3,27 +3,32 @@ package com.self.albumclean.postcard;
 /**
  * 明信片版式几何（纯 Java，无 Android 依赖，可离线单测）。
  *
- * 画布固定 1080×1440（3:4），两套皮肤：
- * - 页首：线图标（模板固定）+ 标题（衬线 74px）+ 右上「N 年前」（44px 右对齐）；
- * - 中部照片区：默认 (56,198)-(1024,1268)，照片旋正后等比 contain 居中，余部同色纸底，不描边不模糊；
- * - 页脚：左侧「YYYY.MM.DD  HH:MM」，右下「遇影」+ 叠片标记，同一基线；
+ * 方案 A（自适应画布，v3.32 起）：
+ * - 画布宽固定 1080，高度随照片比例与附加行数变化（不再固定 3:4）；
+ * - 页首：线图标（模板固定）+ 标题（衬线粗 74px）+ 右上「N 年前」（44px 右对齐）；
+ * - 照片区：宽固定 968（x=56..1024），高 = 968 × 照片高/宽，限制在 16:9（544.5）与 3:4（1290.6667）之间；
+ *   比例在范围内时整图显示不裁剪；超宽/超长图按中心裁剪覆盖（cover），不留白、不拉伸；
+ * - 页脚：照片底边下方 98px 处绘制「YYYY.MM.DD  HH:MM」与右下「遇影」+ 叠片标记，同一基线；
  * - 页脚附加行（地点 / 一句话文案，0~4 行）：排在日期时间下方，字号 34、行高 46、左对齐 x=56，
- *   最大宽 778（给右下品牌让位）。无附加行时照片区与页脚位置与示例稿完全一致；
- *   有附加行时页脚块整体底对齐 y=1400，日期与照片区随行数上移（照片区底 = min(1268, 日期基线 - 74)）。
- *
- * 任意比例（1:1/9:16/16:9/3:4/4:3/超长/超小）只改变照片在照片区内的矩形，其余元素位置由
- * 模板与附加行数固定。
+ *   最大宽 778（给右下品牌让位）；日期与第一行附加行间距 58；画布底边 = 最后一个文字基线 + 74。
  */
 public final class PostcardLayout {
     public static final int WIDTH = 1080;
-    public static final int HEIGHT = 1440;
 
     public static final float MARGIN_LEFT = 56f;
     public static final float MARGIN_RIGHT = 1024f;
     public static final float CONTENT_WIDTH = MARGIN_RIGHT - MARGIN_LEFT;
 
-    public static final float PHOTO_TOP = 198f;
-    public static final float PHOTO_BOTTOM = 1268f;
+    public static final float PHOTO_TOP = 196f;
+    /** 照片区最小高度：16:9（超宽图按中心裁剪）。 */
+    public static final float MIN_PHOTO_HEIGHT = CONTENT_WIDTH * 9f / 16f;
+    /** 照片区最大高度：3:4（超长竖图按中心裁剪）。 */
+    public static final float MAX_PHOTO_HEIGHT = CONTENT_WIDTH * 4f / 3f;
+
+    /** 照片区底边到日期基线的间距。 */
+    public static final float PHOTO_FOOTER_GAP = 100f;
+    /** 最后一个文字基线到画布底边的留白。 */
+    public static final float BOTTOM_PADDING = 74f;
 
     public static final float TITLE_SIZE = 74f;
     public static final float RELATIVE_SIZE = 44f;
@@ -34,17 +39,11 @@ public final class PostcardLayout {
     public static final float DATE_MAX_WIDTH = 600f;
     public static final float TIME_MAX_WIDTH = 180f;
     public static final float TIME_GAP = 48f;
-    /** 无附加行时的页脚基线（与示例稿一致）。 */
-    public static final float FOOTER_BASELINE = 1366f;
 
-    /** 有附加行时：最后一行附加文字的基线。 */
-    public static final float META_BOTTOM_BASELINE = 1400f;
     public static final float META_SIZE = 34f;
     public static final float META_LINE_HEIGHT = 46f;
     /** 日期基线与第一行附加文字基线的间距。 */
     public static final float DATE_TO_META_GAP = 58f;
-    /** 日期基线到照片区底边的间距（72px 日期字形的上沿 + 8px 留白）。 */
-    public static final float PHOTO_FOOTER_GAP = 74f;
     /** 附加文字最大宽度：右端 834，给右下品牌图标（x≥856）留 22px。 */
     public static final float META_MAX_WIDTH = 778f;
     /** 预期最大附加行数（城市 1 行 + 60 字文案最多 3 行），仅用于文档与测试。 */
@@ -78,8 +77,14 @@ public final class PostcardLayout {
     /** 一次布局的全部几何信息。 */
     public static final class Metrics {
         public final Box iconBox;
+        /** 照片区（= photoRect，宽 968 固定）。 */
         public final Box photoBox;
+        /** 照片目标矩形（与 photoBox 相同，cover 裁剪时拉伸由源矩形承担）。 */
         public final Box photoRect;
+        /** 源位图裁剪区域（像素坐标，已按目标比例居中；比例在范围内时为整图）。 */
+        public final Box photoSource;
+        public final int canvasWidth;
+        public final int canvasHeight;
         public final float titleX;
         public final float titleBaseline;
         public final float titleSize;
@@ -92,7 +97,7 @@ public final class PostcardLayout {
         public final float timeGap;
         public final float dateMaxWidth;
         public final float timeMaxWidth;
-        /** 日期/时间所在行的基线（无附加行时 1366，有附加行时上移）。 */
+        /** 日期/时间所在行的基线。 */
         public final float footerBaseline;
         public final float brandBaseline;
         public final float metaFirstBaseline;
@@ -107,7 +112,8 @@ public final class PostcardLayout {
         public final float brandIconHeight;
         public final float brandIconBaselineOffset;
 
-        Metrics(Box iconBox, Box photoBox, Box photoRect,
+        Metrics(Box iconBox, Box photoBox, Box photoRect, Box photoSource,
+                int canvasWidth, int canvasHeight,
                 float titleX, float titleBaseline, float titleSize,
                 float relativeRight, float relativeBaseline, float relativeSize,
                 float dateX, float dateSize, float timeSize, float timeGap,
@@ -119,6 +125,9 @@ public final class PostcardLayout {
             this.iconBox = iconBox;
             this.photoBox = photoBox;
             this.photoRect = photoRect;
+            this.photoSource = photoSource;
+            this.canvasWidth = canvasWidth;
+            this.canvasHeight = canvasHeight;
             this.titleX = titleX;
             this.titleBaseline = titleBaseline;
             this.titleSize = titleSize;
@@ -154,9 +163,8 @@ public final class PostcardLayout {
 
     /**
      * 计算照片（已按 EXIF 方向校正后的像素宽高）在画布上的布局。
-     * 照片比例保持不变，在照片框内居中，不裁剪。
      *
-     * @param metaLines 日期下方要画的附加行数（0~META_MAX_LINES）；0 表示与示例稿完全一致
+     * @param metaLines 日期下方要画的附加行数（0~META_MAX_LINES）
      */
     public static Metrics compute(PostcardTemplate template, float photoWidth, float photoHeight,
                                   int metaLines) {
@@ -168,29 +176,42 @@ public final class PostcardLayout {
         Box iconBox = new Box(template.iconLeft, template.iconTop,
                 template.iconLeft + template.iconWidth, template.iconTop + template.iconHeight);
 
-        float dateBaseline;
-        float brandBaseline;
-        float metaFirstBaseline;
-        float photoBottom;
-        if (lines == 0) {
-            dateBaseline = FOOTER_BASELINE;
-            brandBaseline = FOOTER_BASELINE;
-            metaFirstBaseline = 0f;
-            photoBottom = PHOTO_BOTTOM;
-        } else {
-            metaFirstBaseline = META_BOTTOM_BASELINE - (lines - 1) * META_LINE_HEIGHT;
-            dateBaseline = metaFirstBaseline - DATE_TO_META_GAP;
-            brandBaseline = META_BOTTOM_BASELINE;
-            photoBottom = Math.min(PHOTO_BOTTOM, dateBaseline - PHOTO_FOOTER_GAP);
-        }
+        float rawHeight = CONTENT_WIDTH * (photoHeight / photoWidth);
+        float photoH = Math.max(MIN_PHOTO_HEIGHT, Math.min(MAX_PHOTO_HEIGHT, rawHeight));
+        float photoBottom = PHOTO_TOP + photoH;
         Box photoBox = new Box(MARGIN_LEFT, PHOTO_TOP, MARGIN_RIGHT, photoBottom);
-        float scale = Math.min(photoBox.width() / photoWidth, photoBox.height() / photoHeight);
-        float w = photoWidth * scale;
-        float h = photoHeight * scale;
-        float left = photoBox.left + (photoBox.width() - w) / 2f;
-        float top = photoBox.top + (photoBox.height() - h) / 2f;
-        Box photoRect = new Box(left, top, left + w, top + h);
-        return new Metrics(iconBox, photoBox, photoRect,
+
+        // 源裁剪区域：cover 居中；比例在 [3:4, 16:9] 内时整图不裁
+        float boxAspect = CONTENT_WIDTH / photoH;
+        float photoAspect = photoWidth / photoHeight;
+        float srcW, srcH, srcLeft, srcTop;
+        if (photoAspect > boxAspect) {
+            srcH = photoHeight;
+            srcW = photoHeight * boxAspect;
+            srcLeft = (photoWidth - srcW) / 2f;
+            srcTop = 0f;
+        } else if (photoAspect < boxAspect) {
+            srcW = photoWidth;
+            srcH = photoWidth / boxAspect;
+            srcLeft = 0f;
+            srcTop = (photoHeight - srcH) / 2f;
+        } else {
+            srcW = photoWidth;
+            srcH = photoHeight;
+            srcLeft = 0f;
+            srcTop = 0f;
+        }
+        Box photoSource = new Box(srcLeft, srcTop, srcLeft + srcW, srcTop + srcH);
+
+        float dateBaseline = photoBottom + PHOTO_FOOTER_GAP;
+        float metaFirstBaseline = lines == 0 ? 0f : dateBaseline + DATE_TO_META_GAP;
+        float brandBaseline = lines == 0
+                ? dateBaseline
+                : metaFirstBaseline + (lines - 1) * META_LINE_HEIGHT;
+        int canvasHeight = (int) Math.ceil(brandBaseline + BOTTOM_PADDING);
+
+        return new Metrics(iconBox, photoBox, photoBox, photoSource,
+                WIDTH, canvasHeight,
                 template.titleX, template.titleBaseline, TITLE_SIZE,
                 RELATIVE_RIGHT, template.relativeBaseline, RELATIVE_SIZE,
                 MARGIN_LEFT, DATE_SIZE, TIME_SIZE, TIME_GAP,
