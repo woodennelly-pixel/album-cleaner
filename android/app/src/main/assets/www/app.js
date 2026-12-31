@@ -889,7 +889,7 @@ function cardThumbUrl(a) {
       cancelActive();
     });
     el.addEventListener('lostpointercapture', function (e) {
-      if (!dragging || e.pointerId !== pid) return;
+      if (!dragging || e.pointerId !== pid || e.target !== el) return;
       cancelActive();
     });
   }
@@ -1380,7 +1380,7 @@ function cardThumbUrl(a) {
     pv.addEventListener('pointerup', finish);
     pv.addEventListener('pointercancel', cancelDrag);
     pv.addEventListener('lostpointercapture', function (e) {
-      if (dragging && e.pointerId === pid) finish(e);
+      if (dragging && e.pointerId === pid && e.target === pv) finish(e);
     });
   }
 
@@ -3179,7 +3179,7 @@ function cardThumbUrl(a) {
           '</div>'
         : '') +
       '</div>';
-    html += '<div class="mem-gesture-tip">上滑待删 · 下滑保留 · 点图看大图</div>';
+    html += '<div class="mem-gesture-tip">上滑待删 · 下滑保留' + (mode === 'today' ? ' · 左右切换' : '') + ' · 点图看大图</div>';
     if (mode === 'today' && list.length > 1) {
       html += '<div class="mem-pager">' +
         '<button class="icon-btn glass" data-mem-step="-1" aria-label="上一张"' + (idx <= 0 ? ' disabled' : '') + '>' + icon('back') + '</button>' +
@@ -3367,6 +3367,27 @@ function cardThumbUrl(a) {
         if (!done && el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
         return;
       }
+      var horizontal = S.memory.mode === 'today' && Math.abs(x) > Math.abs(y) * 1.2 &&
+        Math.abs(px) >= Math.abs(py) && Math.abs(px) > 72;
+      if (horizontal) {
+        if (!tok || tok.id !== a.id || tok.viewId !== S.memory.viewId || tok.gen !== S.liveScanGen ||
+            !el.isConnected || S.screen !== 'memory' || S.byId[a.id] !== a || !validAccessible(a) || S.busy) {
+          stopSprings();
+          if (el.isConnected) springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+          return;
+        }
+        var l = S.memory.list || [];
+        var ni = (S.memory.idx || 0) + (x < 0 ? 1 : -1);
+        if (ni >= 0 && ni < l.length) {
+          S.memory.shownId = 0;
+          S.memory.idx = ni;
+          renderMemory();
+          haptic(6);
+        } else {
+          springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
+        }
+        return;
+      }
       springTo(0, 0, v.vx, v.vy, 1.0, 0.34);
     }
 
@@ -3388,7 +3409,7 @@ function cardThumbUrl(a) {
       window.addEventListener('pointercancel', onCancel);
     });
     el.addEventListener('lostpointercapture', function (e) {
-      if (dragging && e.pointerId === pid) cancelActive();
+      if (dragging && e.pointerId === pid && e.target === el) cancelActive();
     });
   }
 
@@ -4486,7 +4507,7 @@ function cardThumbUrl(a) {
     track.addEventListener('pointerup', pointUp);
     track.addEventListener('pointercancel', pointUp);
     track.addEventListener('lostpointercapture', function (e) {
-      if (S.sliderDrag && S.sliderDrag.pid === e.pointerId) sliderCancelDrag();
+      if (S.sliderDrag && S.sliderDrag.pid === e.pointerId && e.target === track) sliderCancelDrag();
     });
     track.addEventListener('keydown', function (e) {
       var n = sliderDeckLen();
