@@ -1453,11 +1453,14 @@ button.row:active { opacity: .65; }
 
 /* stage7: 回忆明信片 */
 #postcardSheet { z-index: 48; }
+#postcardSheet[data-template="blindbox"] { --postcard-paper: #F8E8D9; --postcard-ink: #172E54; }
+#postcardSheet[data-template="today"] { --postcard-paper: #E5EAE4; --postcard-ink: #253E42; }
+#postcardSheet #postcardTitle { color: var(--postcard-ink, inherit); }
 .postcard-sheet { max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; }
 .postcard-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 18px 18px; overflow-y: auto; }
-.postcard-preview { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 3/4; max-height: 38vh; border: 1px solid var(--divider); border-radius: 16px; overflow: hidden; background: var(--surface); }
-.postcard-preview img { display: block; width: 100%; height: 100%; object-fit: contain; background: #F7F2E8; }
-.postcard-placeholder { font-size: 13px; color: var(--text-2); letter-spacing: .08em; }
+.postcard-preview { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 3/4; max-height: 38vh; border: 1px solid var(--divider); border-radius: 16px; overflow: hidden; background: var(--postcard-paper, var(--surface)); }
+.postcard-preview img { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--postcard-paper, #F7F2E8); }
+.postcard-placeholder { font-size: 13px; color: var(--postcard-ink, var(--text-2)); letter-spacing: .08em; }
 .postcard-label { display: block; margin-bottom: 6px; font-size: 12.5px; color: var(--text-2); }
 .postcard-input { width: 100%; box-sizing: border-box; height: 46px; padding: 0 13px; border: 1px solid var(--divider); border-radius: 13px; background: var(--surface); color: var(--text); font-family: var(--sans); font-size: 15px; -webkit-user-select: text; user-select: text; }
 .postcard-input:focus { outline: none; border-color: var(--accent); }

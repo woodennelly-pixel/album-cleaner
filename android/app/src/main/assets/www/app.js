@@ -56,7 +56,7 @@
     theme: 'system',
     update: { checking: false, downloading: false, available: false, version: '', size: 0, current: '', state: 'idle', message: '', percent: -1, manual: false, notes: '', published: '' },
     story: { open: false, gen: 0, reqSeq: 0, reqId: '', op: '', targetId: 0, target: null, identity: null, original: '', rev: 0, exists: false, loading: false, loadedOk: false, saving: false, deleting: false, saveText: '', rid: '', proof: '', getMode: '', refreshDraft: '' },
-    postcard: { open: false, viewId: 0, assetId: 0, snapshot: null, baseYear: '', baseDate: '', baseCity: '', seq: 0, reqId: '', shareReqId: '', busy: false, sharing: false, shared: false, phase: 'form', token: 0 }
+    postcard: { open: false, viewId: 0, mode: 'random', shownId: 0, assetId: 0, snapshot: null, template: 'blindbox', sourceLabel: '回忆盲盒', baseYear: '', baseDate: '', baseTime: '', baseCity: '', seq: 0, reqId: '', shareReqId: '', busy: false, sharing: false, shared: false, phase: 'form', token: 0 }
   };
 
   var THRESH = 100;
@@ -3203,9 +3203,8 @@ function cardThumbUrl(a) {
     }
     html += '<div class="mem-actions">' +
       '<button class="btn primary" data-mem-again="1">' + icon(mode === 'today' ? 'forward' : 'shuffle') + (mode === 'today' ? '看下一张' : '再翻一张') + '</button>' +
-      '<button class="btn" data-mem-open="' + a.id + '">' + icon('open') + '看大图</button>' +
+      (a.t !== 'v' ? '<button class="btn" data-mem-postcard="' + a.id + '">' + icon('share') + '分享</button>' : '') +
       '</div>';
-    if (mode === 'today' && a.t !== 'v') html += '<button class="btn mem-postcard-btn" data-mem-postcard="' + a.id + '">做成明信片</button>';
     if (storyEligible(a)) html += '<button class="btn mem-story-btn" data-mem-story="' + a.id + '">' + icon('book') + '照片故事</button>';
     html += '<button class="btn text mem-clean" data-mem-clean="' + esc(monthKey(a.d)) + '">整理这个月（' + esc(monthLabel(monthKey(a.d))) + '）</button>';
     html += '</div>';
@@ -8565,11 +8564,25 @@ function cardThumbUrl(a) {
   function postcardStillCurrent() {
     var st = S.postcard;
     if (!st || !st.open) return false;
-    if (Number(S.memory && S.memory.viewId || 0) !== Number(st.viewId)) return false;
+    var mem = S.memory || {};
+    if (Number(mem.viewId || 0) !== Number(st.viewId)) return false;
+    if (Number(mem.shownId || 0) !== Number(st.shownId)) return false;
+    if (String(mem.mode || '') !== String(st.mode)) return false;
     var a = S.byId ? S.byId[st.assetId] : null;
     if (!a || a.t === 'v') return false;
     if (!postcardSameSnapshot(a, st.snapshot)) return false;
     return !!validAccessible(a);
+  }
+  function postcardDateParts(a) {
+    var out = { year: '', date: '', time: '' };
+    if (!a || !(Number(a.d) > 0)) return out;
+    var d = new Date(Number(a.d));
+    if (isNaN(d.getTime())) return out;
+    var ago = yearsAgo(a.d);
+    out.year = ago > 0 ? (ago + ' 年前') : '';
+    out.date = d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
+    out.time = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    return out;
   }
   function postcardCityOf(a) {
     var raw = locCached(a);
@@ -8653,7 +8666,7 @@ function cardThumbUrl(a) {
     var st = S.postcard;
     var el = $('postcardPreviewMeta');
     if (!st || !el) return;
-    el.textContent = '成图 1080×1440 · 拾光' + (st.baseCity ? ' · 地点默认关闭' : '');
+    el.textContent = '成图 1080×1440 · ' + (st.sourceLabel || '回忆明信片') + (st.baseCity ? ' · 地点默认关闭' : '');
   }
   function postcardResetUi() {
     var img = $('postcardImg');
@@ -8683,20 +8696,31 @@ function cardThumbUrl(a) {
     if (!sheet) return;
     st.open = true;
     st.viewId = Math.max(1, Number(S.memory && S.memory.viewId || 0));
+    st.mode = (S.memory && S.memory.mode === 'today') ? 'today' : 'random';
+    st.shownId = Number(a.id);
     st.assetId = a.id;
     st.snapshot = postcardSnapshotOf(a);
-    st.baseYear = (Number(a.d) > 0) ? String(new Date(a.d).getFullYear()) : '';
-    st.baseDate = (Number(a.d) > 0) ? fullDate(a.d) : '';
+    st.template = st.mode === 'today' ? 'today' : 'blindbox';
+    st.sourceLabel = st.mode === 'today' ? '那年今日' : '回忆盲盒';
+    var parts = postcardDateParts(a);
+    st.baseYear = parts.year;
+    st.baseDate = parts.date;
+    st.baseTime = parts.time;
     st.baseCity = postcardCityOf(a);
     st.seq = Number(st.seq || 0); st.reqId = ''; st.shareReqId = '';
     st.busy = false; st.sharing = false; st.shared = false; st.phase = 'form'; st.token = 0;
     postcardResetUi();
-    postcardSetSwitch('postcardShowYear', S.prefs.showInfo !== false && !!st.baseYear);
+    var ph = $('postcardPlaceholder');
+    if (ph) ph.textContent = st.sourceLabel + ' · 明信片';
+    var title = $('postcardTitle');
+    if (title) title.textContent = st.sourceLabel;
+    sheet.setAttribute('data-template', st.template);
+    postcardSetSwitch('postcardShowYear', !!st.baseYear);
     postcardSetSwitch('postcardShowLoc', false);
     postcardSetInputsDisabled(false);
     postcardUpdatePreviewMeta();
-    if (!postcardBridgeReady()) postcardSetMsg('当前版本暂不支持生成明信片，请更新后再试', 'err');
     postcardUpdateCount();
+    if (!postcardBridgeReady()) postcardSetMsg('当前版本暂不支持生成明信片，请更新后再试', 'err');
     if (sheetCtl.postcard) sheetCtl.postcard.open();
     else { sheet.classList.remove('hidden'); syncBack(); }
   }
@@ -8759,14 +8783,15 @@ function cardThumbUrl(a) {
     if (gen) { gen.disabled = true; gen.textContent = '生成中…'; }
     postcardSetMsg('正在生成明信片…', '');
     var payload = {
-      template: 'shiguang',
+      template: st.template,
       caption: caption,
       year: st.baseYear,
       showYear: postcardSwitchOn('postcardShowYear'),
       fullDate: st.baseDate,
-      sourceLabel: '那年今日',
+      sourceLabel: st.sourceLabel,
       city: st.baseCity,
-      showLocation: postcardSwitchOn('postcardShowLoc')
+      showLocation: postcardSwitchOn('postcardShowLoc'),
+      time: st.baseTime
     };
     try {
       window.bridge.postcardPrepare(st.assetId, JSON.stringify(payload), st.reqId, st.viewId);

@@ -44,6 +44,7 @@
     <symbol id="i-similar" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M5.5 15.5A2.5 2.5 0 0 1 4 13.2V6.5A2.5 2.5 0 0 1 6.5 4h6.7A2.5 2.5 0 0 1 15.5 5.5"/></symbol>
     <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9.5A4.1 4.1 0 0 1 12 7.6a4.1 4.1 0 0 1 7 2.9C19 15.6 12 20 12 20z"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 5h5v5"/><path d="M19 5l-8 8"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="m8 7 4-4 4 4"/><path d="M6 11H5.5A1.5 1.5 0 0 0 4 12.5v6A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-6A1.5 1.5 0 0 0 18.5 11H18"/></symbol>
     <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M4 7h4c2 0 3.4 1 4.8 3.2l2.4 3.6C16.6 16 18 17 20 17"/><path d="M17 14l3 3-3 3"/><path d="M4 17h4c1.6 0 2.8-.6 3.9-2"/><path d="M17 4l3 3-3 3"/><path d="M17 4h-1.8C13.8 4 12.6 5 11.8 6.4"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4.2" cy="6" r="1.1"/><circle cx="4.2" cy="12" r="1.1"/><circle cx="4.2" cy="18" r="1.1"/></symbol>
@@ -293,7 +294,7 @@
     <div class="postcard-body">
       <div class="postcard-preview" id="postcardPreviewWrap">
         <img id="postcardImg" class="hidden" alt="明信片预览" draggable="false">
-        <div class="postcard-placeholder" id="postcardPlaceholder">拾光 · 那年今日</div>
+        <div class="postcard-placeholder" id="postcardPlaceholder">回忆盲盒 · 明信片</div>
       </div>
       <div class="postcard-msg" id="postcardMsg" role="status" aria-live="polite"></div>
       <div id="postcardForm">
@@ -303,13 +304,14 @@
         <div class="postcard-row"><span>显示年份</span><button class="switch" id="postcardShowYear" role="switch" aria-checked="true" aria-label="显示年份"><i></i></button></div>
         <div class="postcard-row"><span>显示地点</span><button class="switch" id="postcardShowLoc" role="switch" aria-checked="false" aria-label="显示地点"><i></i></button></div>
         <div class="postcard-note" id="postcardPreviewMeta"></div>
+        <div class="postcard-note">仅分享这张成图；默认不绘入地点，成图只保存在应用私有临时目录。</div>
         <div class="postcard-actions">
           <button class="btn" id="postcardCancelBtn" type="button">取消</button>
           <button class="btn primary" id="postcardGenerateBtn" type="button">生成预览</button>
         </div>
       </div>
       <div id="postcardAfter" class="hidden">
-        <div class="postcard-note">仅分享这张成图，不带位置、EXIF 或照片故事；成图只保存在应用私有临时目录。</div>
+        <div class="postcard-note">仅分享这张成图；地点只在你打开“显示地点”时绘入；成图只保存在应用私有临时目录。</div>
         <div class="postcard-actions">
           <button class="btn" id="postcardCloseAfterBtn" type="button">关闭</button>
           <button class="btn primary" id="postcardShareBtn" type="button">分享明信片</button>
