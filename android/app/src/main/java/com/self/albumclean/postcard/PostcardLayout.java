@@ -6,9 +6,9 @@ package com.self.albumclean.postcard;
  * 方案 A（自适应画布，v3.32 起）：
  * - 画布宽固定 1080，高度随照片比例与附加行数变化（不再固定 3:4）；
  * - 页首：线图标（模板固定）+ 标题（衬线粗 74px）+ 右上「N 年前」（44px 右对齐）；
- * - 照片区：宽固定 968（x=56..1024），高 = 968 × 照片高/宽，限制在 16:9（544.5）与 3:4（1290.6667）之间；
+ * - 照片区：宽固定 968（x=56..1024），高 = 968 × 照片高/宽，限制在 16:9（544.5）与 9:16（1720.8889）之间；
  *   比例在范围内时整图显示不裁剪；超宽/超长图按中心裁剪覆盖（cover），不留白、不拉伸；
- * - 页脚：照片底边下方 98px 处绘制「YYYY.MM.DD  HH:MM」与右下「遇影」+ 叠片标记，同一基线；
+ * - 页脚：照片底边下方 100px 处绘制「YYYY.MM.DD  HH:MM」与右下「遇影」+ 叠片标记，同一基线；
  * - 页脚附加行（地点 / 一句话文案，0~4 行）：排在日期时间下方，字号 34、行高 46、左对齐 x=56，
  *   最大宽 778（给右下品牌让位）；日期与第一行附加行间距 58；画布底边 = 最后一个文字基线 + 74。
  */
@@ -22,8 +22,8 @@ public final class PostcardLayout {
     public static final float PHOTO_TOP = 196f;
     /** 照片区最小高度：16:9（超宽图按中心裁剪）。 */
     public static final float MIN_PHOTO_HEIGHT = CONTENT_WIDTH * 9f / 16f;
-    /** 照片区最大高度：3:4（超长竖图按中心裁剪）。 */
-    public static final float MAX_PHOTO_HEIGHT = CONTENT_WIDTH * 4f / 3f;
+    /** 照片区最大高度：9:16（约 1720.8889；超出 9:16 的超长竖图按中心裁剪）。 */
+    public static final float MAX_PHOTO_HEIGHT = CONTENT_WIDTH * 16f / 9f;
 
     /** 照片区底边到日期基线的间距。 */
     public static final float PHOTO_FOOTER_GAP = 100f;
@@ -181,7 +181,7 @@ public final class PostcardLayout {
         float photoBottom = PHOTO_TOP + photoH;
         Box photoBox = new Box(MARGIN_LEFT, PHOTO_TOP, MARGIN_RIGHT, photoBottom);
 
-        // 源裁剪区域：cover 居中；比例在 [3:4, 16:9] 内时整图不裁
+        // 源裁剪区域：cover 居中；比例在 [9:16, 16:9] 内时整图不裁
         float boxAspect = CONTENT_WIDTH / photoH;
         float photoAspect = photoWidth / photoHeight;
         float srcW, srcH, srcLeft, srcTop;

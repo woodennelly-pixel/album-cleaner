@@ -14,7 +14,7 @@ import java.util.List;
  * 明信片成图渲染（v3.32 分享样式二期：自适应画布 + 图层级）。
  *
  * 画布宽 1080、高随照片比例与附加行数变化（PostcardLayout）；纸底、页首线图标+标题+右上「N 年前」、
- * 照片区 cover 居中的照片（比例 3:4~16:9 内不裁剪）、页脚日期时间（showYear=false 只留月日且不画相对年份）、
+ * 照片区 cover 居中的照片（比例 9:16~16:9 内不裁剪）、页脚日期时间（showYear=false 只留月日且不画相对年份）、
  * 日期下方可选的地点与手写文案（各按宽度折行）、右下「遇影」叠片标记。
  * 字体层级参考例图：标题与品牌「遇影」用衬线粗体（FakeBold，保证各 ROM 上中文衬线一致加粗），
  * 日期/时间/相对年份/附加行用衬线常规；日期与时间启用等高数字（lnum）。
@@ -74,7 +74,7 @@ public final class PostcardRenderer {
             // 纸底（整张画布）
             canvas.drawColor(t.paperColor);
 
-            // 照片：宽 968 铺满照片区；超出 3:4~16:9 的裁剪由源矩形承担，不拉伸不变形
+            // 照片：宽 968 铺满照片区；超出 9:16~16:9 的裁剪由源矩形承担，不拉伸不变形
             Paint photoPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             photoPaint.setStyle(Paint.Style.FILL);
             photoPaint.setFilterBitmap(true);

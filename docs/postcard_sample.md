@@ -32,7 +32,7 @@ const payload = {
 bridge.postcardPrepare(mediaUri, JSON.stringify(payload), 'cb-1'); // 后台线程渲染
 
 // 回调 postcardPrepared('cb-1', jsonString)
-// 成功: {"ok":true,"token":1,"uri":"content://com.self.albumclean.postcard/share/pc_...jpg","width":1080,"height":<自适应，如 1096/1661>}
+// 成功: {"ok":true,"token":1,"uri":"content://com.self.albumclean.postcard/share/pc_...jpg","width":1080,"height":<自适应，如 1096/1661/2091>}
 // 失败: {"ok":false,"code":"text_too_long","message":"..."}
 
 // 分享：一期只传成图（卡面成图），不再传手记/文案，不读 StoryStore
