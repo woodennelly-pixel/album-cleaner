@@ -8741,7 +8741,7 @@ function cardThumbUrl(a) {
     var caption = postcardCleanText(input ? input.value : '');
     var info = postcardPreviewTemplate(st.template);
     var size = postcardPhotoSize(a);
-    var photoH = Math.max(544.5, Math.min(1290.6667, 968 * size.h / Math.max(1, size.w)));
+    var photoH = Math.max(544.5, Math.min(1720.8889, 968 * size.h / Math.max(1, size.w)));
     var photoBottom = 196 + photoH;
     var footerBaseline = photoBottom + 100;
     var lines = postcardPreviewLines(st, showLoc, caption);

@@ -564,7 +564,7 @@ public class Probe {
         nearEq("template.today.titleX", t.titleX, 193f);
         nearEq("template.today.titleBase", t.titleBaseline, 148f);
         nearEq("template.today.relBase", t.relativeBaseline, 142f);
-        eq("template.version", PostcardTemplate.VERSION, 4);
+        eq("template.version", PostcardTemplate.VERSION, 5);
         ok("template.fromIdBlindbox", PostcardTemplate.fromId("blindbox") == b);
         ok("template.fromIdToday", PostcardTemplate.fromId("today") == t);
         ok("template.fromIdUnknown", PostcardTemplate.fromId("yuanfang") == null);
@@ -708,7 +708,7 @@ public class Probe {
         nearEq("layout.today.relBase", mt.relativeBaseline, 142f);
         ok("layout.titleRightOfIcon", m.titleX > m.iconBox.right);
 
-        // 方案 A：画布宽 1080，高随照片比例（968×h/w，限制 16:9~3:4）与附加行数变化
+        // 方案 A：画布宽 1080，高随照片比例（968×h/w，限制 16:9~9:16）与附加行数变化
         eq("layout.canvasWidth", m.canvasWidth, 1080);
         eq("layout.canvasHeight.3x4", m.canvasHeight, 1661);
         nearEq("layout.3x4.photoLeft", m.photoBox.left, 56f);
@@ -742,12 +742,12 @@ public class Probe {
         nearEq("layout.pano.srcH", pano.photoSource.height(), 1000f);
         nearEq("layout.pano.srcLeft", pano.photoSource.left, 611.1111f);
 
-        // 超长竖图 1:3：夹到 3:4 上限 1290.6667，中心纵向裁剪
+        // 超长竖图 1:3：夹到 9:16 上限 1720.8889，中心纵向裁剪
         PostcardLayout.Metrics tall = PostcardLayout.compute(bb, 1000f, 3000f);
-        nearEq("layout.tall.photoH", tall.photoBox.height(), 1290.6667f);
+        nearEq("layout.tall.photoH", tall.photoBox.height(), 1720.8889f);
         nearEq("layout.tall.srcW", tall.photoSource.width(), 1000f);
-        nearEq("layout.tall.srcH", tall.photoSource.height(), 1333.3333f);
-        nearEq("layout.tall.srcTop", tall.photoSource.top, 833.3333f);
+        nearEq("layout.tall.srcH", tall.photoSource.height(), 1777.7778f);
+        nearEq("layout.tall.srcTop", tall.photoSource.top, 611.1111f);
 
         // 1:1
         PostcardLayout.Metrics sq = PostcardLayout.compute(bb, 2000f, 2000f);
@@ -755,12 +755,30 @@ public class Probe {
         nearEq("layout.1x1.footerBaseline", sq.footerBaseline, 1264f);
         eq("layout.1x1.height", sq.canvasHeight, 1338);
 
-        // 9:16：夹高并纵向裁剪
+        // 9:16（v3.34 上限扩到 9:16）：上限内完整保留不裁剪，画布 2091
         PostcardLayout.Metrics p916 = PostcardLayout.compute(td, 900f, 1600f);
-        nearEq("layout.9x16.photoH", p916.photoBox.height(), 1290.6667f);
+        nearEq("layout.9x16.photoH", p916.photoBox.height(), 1720.8889f);
         nearEq("layout.9x16.srcW", p916.photoSource.width(), 900f);
-        nearEq("layout.9x16.srcH", p916.photoSource.height(), 1200f);
-        nearEq("layout.9x16.srcTop", p916.photoSource.top, 200f);
+        nearEq("layout.9x16.srcH", p916.photoSource.height(), 1600f);
+        nearEq("layout.9x16.srcTop", p916.photoSource.top, 0f);
+        eq("layout.9x16.height", p916.canvasHeight, 2091);
+
+        // 2:3 位于新旧上限之间，照片高度随比例变化，源矩形覆盖整图。
+        PostcardLayout.Metrics p23 = PostcardLayout.compute(bb, 1000f, 1500f);
+        nearEq("layout.2x3.photoH", p23.photoBox.height(), 1452f);
+        nearEq("layout.2x3.srcLeft", p23.photoSource.left, 0f);
+        nearEq("layout.2x3.srcTop", p23.photoSource.top, 0f);
+        nearEq("layout.2x3.srcW", p23.photoSource.width(), 1000f);
+        nearEq("layout.2x3.srcH", p23.photoSource.height(), 1500f);
+        eq("layout.2x3.height", p23.canvasHeight, 1822);
+
+        // 超过 9:16（1:2）：仍中心纵向裁剪到 9:16（源 900×1600，top=100）
+        PostcardLayout.Metrics p12 = PostcardLayout.compute(td, 900f, 1800f);
+        nearEq("layout.1x2.photoH", p12.photoBox.height(), 1720.8889f);
+        nearEq("layout.1x2.srcW", p12.photoSource.width(), 900f);
+        nearEq("layout.1x2.srcH", p12.photoSource.height(), 1600f);
+        nearEq("layout.1x2.srcTop", p12.photoSource.top, 100f);
+        eq("layout.1x2.height", p12.canvasHeight, 2091);
 
         // 16:9：不裁剪
         PostcardLayout.Metrics l169 = PostcardLayout.compute(td, 1600f, 900f);
@@ -781,17 +799,17 @@ public class Probe {
         nearEq("layout.extWide.srcW", wide.photoSource.width(), 17.7778f);
         nearEq("layout.extWide.srcLeft", wide.photoSource.left, 4991.1111f);
 
-        // 极端超长 10×10000：夹高、源纵向中心裁剪
+        // 极端超长 10×10000：夹到 9:16 上限、源纵向中心裁剪
         PostcardLayout.Metrics longThin = PostcardLayout.compute(bb, 10f, 10000f);
-        nearEq("layout.extTall.photoH", longThin.photoBox.height(), 1290.6667f);
+        nearEq("layout.extTall.photoH", longThin.photoBox.height(), 1720.8889f);
         nearEq("layout.extTall.srcW", longThin.photoSource.width(), 10f);
-        nearEq("layout.extTall.srcH", longThin.photoSource.height(), 13.3333f);
-        nearEq("layout.extTall.srcTop", longThin.photoSource.top, 4993.3333f);
+        nearEq("layout.extTall.srcH", longThin.photoSource.height(), 17.7778f);
+        nearEq("layout.extTall.srcTop", longThin.photoSource.top, 4991.1111f);
 
         // 不变量：目的地宽 968 铺满；源在源图内、居中、比例=目标比例；画布高=末行基线+74 向上取整
-        PostcardLayout.Metrics[] all = {m, l43, pano, tall, sq, p916, l169, tiny, wide, longThin};
+        PostcardLayout.Metrics[] all = {m, l43, pano, tall, sq, p916, p12, l169, tiny, wide, longThin};
         float[][] src = {{1080f, 1440f}, {1440f, 1080f}, {3000f, 1000f}, {1000f, 3000f},
-                {2000f, 2000f}, {900f, 1600f}, {1600f, 900f}, {1f, 1f}, {10000f, 10f}, {10f, 10000f}};
+                {2000f, 2000f}, {900f, 1600f}, {900f, 1800f}, {1600f, 900f}, {1f, 1f}, {10000f, 10f}, {10f, 10000f}};
         boolean dest = true, inside = true, centered = true, ar = true, heightOk = true;
         for (int i = 0; i < all.length; i++) {
             PostcardLayout.Metrics q = all[i];
@@ -831,6 +849,11 @@ public class Probe {
         nearEq("layout.meta2.dateBase", mm2.footerBaseline, 1586.6667f);
         nearEq("layout.meta2.brandBase", mm2.brandBaseline, 1690.6667f);
         eq("layout.meta2.height", mm2.canvasHeight, 1765);
+        PostcardLayout.Metrics mm916 = PostcardLayout.compute(td, 900f, 1600f, 2);
+        nearEq("layout.meta916.photoH", mm916.photoBox.height(), 1720.8889f);
+        nearEq("layout.meta916.first", mm916.metaFirstBaseline, 2074.8889f);
+        nearEq("layout.meta916.brandBase", mm916.brandBaseline, 2120.8889f);
+        eq("layout.meta916.height", mm916.canvasHeight, 2195);
         PostcardLayout.Metrics mm4 = PostcardLayout.compute(td, 1080f, 1440f, 4);
         nearEq("layout.meta4.first", mm4.metaFirstBaseline, 1644.6667f);
         nearEq("layout.meta4.brandBase", mm4.brandBaseline, 1782.6667f);
@@ -1123,13 +1146,21 @@ public class Probe {
         PostcardRenderer.render(b, new Bitmap(1000, 3000));
         Canvas ct = Canvas.last;
         nearEq("render.tallW", ct.bitmaps.get(0)[2] - ct.bitmaps.get(0)[0], 968f);
-        nearEq("render.tallH", ct.bitmaps.get(0)[3] - ct.bitmaps.get(0)[1], 1290.6667f);
+        nearEq("render.tallH", ct.bitmaps.get(0)[3] - ct.bitmaps.get(0)[1], 1720.8889f);
         nearEq("render.tallLeft", ct.bitmaps.get(0)[0], 56f);
         nearEq("render.tallTop", ct.bitmaps.get(0)[1], 196f);
         nearEq("render.tallSrcLeft", ct.bitmapSrc.get(0)[0], 0f);
-        nearEq("render.tallSrcTop", ct.bitmapSrc.get(0)[1], 833f);
+        nearEq("render.tallSrcTop", ct.bitmapSrc.get(0)[1], 611f);
         nearEq("render.tallSrcRight", ct.bitmapSrc.get(0)[2], 1000f);
-        nearEq("render.tallSrcBottom", ct.bitmapSrc.get(0)[3], 2167f);
+        nearEq("render.tallSrcBottom", ct.bitmapSrc.get(0)[3], 2389f);
+        // 9:16 整图保留不裁剪（源矩形=整张图）
+        PostcardRenderer.render(b, new Bitmap(900, 1600));
+        Canvas c916r = Canvas.last;
+        nearEq("render.9x16H", c916r.bitmaps.get(0)[3] - c916r.bitmaps.get(0)[1], 1720.8889f);
+        nearEq("render.9x16SrcLeft", c916r.bitmapSrc.get(0)[0], 0f);
+        nearEq("render.9x16SrcTop", c916r.bitmapSrc.get(0)[1], 0f);
+        nearEq("render.9x16SrcRight", c916r.bitmapSrc.get(0)[2], 900f);
+        nearEq("render.9x16SrcBottom", c916r.bitmapSrc.get(0)[3], 1600f);
         PostcardRenderer.render(b, new Bitmap(1, 1));
         Canvas c1 = Canvas.last;
         nearEq("render.tinyW", c1.bitmaps.get(0)[2] - c1.bitmaps.get(0)[0], 968f);
@@ -1618,11 +1649,11 @@ public class Probe {
     static void dumpMatrix(String dir) throws Exception {
         File d = new File(dir);
         d.mkdirs();
-        int[][] sz = {{1280, 960}, {1080, 1440}, {1600, 900}, {1000, 1000}};
-        String[] rn = {"4x3", "3x4", "16x9", "1x1"};
+        int[][] sz = {{1280, 960}, {1080, 1440}, {1600, 900}, {1000, 1000}, {900, 1600}, {1000, 3000}};
+        String[] rn = {"4x3", "3x4", "16x9", "1x1", "9x16", "1x3"};
         for (int ti = 0; ti < 2; ti++) {
             PostcardTemplate tpl = ti == 0 ? PostcardTemplate.BLINDBOX : PostcardTemplate.TODAY;
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 6; i++) {
                 PostcardSpec sp = PostcardSpec.builder(tpl)
                         .year("1 年前").fullDate(ti == 0 ? "2025.11.14" : "2025.12.31")
                         .time(ti == 0 ? "16:28" : "19:02")
